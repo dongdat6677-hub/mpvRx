@@ -42,7 +42,7 @@ jobs:
 
           git checkout --force -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
 
-          git merge --ff-only "upstream/$DEFAULT_BRANCH"
+          git merge --no-edit "upstream/$DEFAULT_BRANCH"
 
           git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
 
