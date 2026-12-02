@@ -10,7 +10,6 @@
 package app.gyrolet.mpvrx.ui.browser
 
 import android.annotation.SuppressLint
-import androidx.activity.BackEventCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -140,6 +139,7 @@ import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.liquidglass.drawShapeTint
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassEffects
 import app.gyrolet.mpvrx.ui.liquidglass.rememberLiquidGlassSettings
+import app.gyrolet.mpvrx.ui.player.BackAnimationStyle
 import app.gyrolet.mpvrx.ui.player.controls.components.rememberTvInitialFocusRequester
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
@@ -154,6 +154,8 @@ import app.gyrolet.mpvrx.ui.tv.tryRequestFocus
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.NavigationPager
 import app.gyrolet.mpvrx.ui.utils.NavigationPredictiveBackHandler
+import app.gyrolet.mpvrx.ui.utils.applyTabRevealMotion
+import app.gyrolet.mpvrx.ui.utils.backDirection
 import app.gyrolet.mpvrx.ui.utils.navigateTo
 import app.gyrolet.mpvrx.ui.utils.navigationDurationMillis
 import app.gyrolet.mpvrx.ui.utils.navigationTabAnimationSpec
@@ -353,9 +355,11 @@ object MainScreen : Screen, TvEdgeToEdgeScreen {
       }
     var tabNavigationJob by remember { mutableStateOf<Job?>(null) }
     val tabContentAlpha = remember { Animatable(1f) }
-    // A back gesture toward the Home tab shrinks the current page toward the far edge.
     val tabBackPreview = remember { Animatable(0f) }
     var tabBackDirection by remember { mutableIntStateOf(1) }
+    var tabJumpDirection by remember { mutableIntStateOf(1) }
+    val readingDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val usesTabRevealMotion = navStyle == BackAnimationStyle.Peek || navStyle == BackAnimationStyle.Card
     var isDirectTabJumpInProgress by remember { mutableStateOf(false) }
 
     // Adjacent tabs are pre-composed for instant swipes, but not during startup: composing Music
@@ -450,6 +454,12 @@ object MainScreen : Screen, TvEdgeToEdgeScreen {
               )
             } else {
               isDirectTabJumpInProgress = true
+              tabJumpDirection =
+                when {
+                  tab == MainTab.HOME && tabBackPreview.value > 0f -> tabBackDirection
+                  targetIndex > currentIndex -> -readingDirection
+                  else -> readingDirection
+                }
               try {
                 // Fade the current destination out first. The actual pager jump happens while
                 // content is hidden, then the destination fades in after it has been composed.
@@ -462,6 +472,7 @@ object MainScreen : Screen, TvEdgeToEdgeScreen {
                     ),
                 )
                 pagerState.scrollToPage(targetIndex)
+                tabJumpDirection = -tabJumpDirection
                 withFrameNanos { }
                 tabContentAlpha.animateTo(
                   targetValue = 1f,
@@ -495,7 +506,7 @@ object MainScreen : Screen, TvEdgeToEdgeScreen {
       enabled = backStack.lastOrNull() == MainScreen && shouldReturnHome,
       onProgress = { event ->
         if (!reduceMotion) {
-          tabBackDirection = if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) -1 else 1
+          tabBackDirection = backDirection(event.swipeEdge, readingDirection)
           tabBackPreview.snapTo(event.progress)
         }
       },
@@ -658,13 +669,21 @@ object MainScreen : Screen, TvEdgeToEdgeScreen {
                   .graphicsLayer {
                     alpha = tabContentAlpha.value
                     val backPreview = tabBackPreview.value
-                    if (backPreview > 0f) {
-                      val scale = 1f - 0.08f * backPreview
-                      scaleX = scale
-                      scaleY = scale
-                      transformOrigin = TransformOrigin(if (tabBackDirection > 0) 0.9f else 0.1f, 0.5f)
-                      shape = RoundedCornerShape(24.dp.toPx() * backPreview)
-                      clip = true
+                    if (!reduceMotion) {
+                      if (usesTabRevealMotion) {
+                        if (backPreview > 0f) {
+                          applyTabRevealMotion(navStyle, backPreview, tabBackDirection)
+                        } else if (alpha < 1f) {
+                          applyTabRevealMotion(navStyle, 1f - alpha, tabJumpDirection)
+                        }
+                      } else if (backPreview > 0f) {
+                        val scale = 1f - 0.08f * backPreview
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(if (tabBackDirection > 0) 0.9f else 0.1f, 0.5f)
+                        shape = RoundedCornerShape(24.dp.toPx() * backPreview)
+                        clip = true
+                      }
                     }
                   }
                   .nestedScroll(NavigationBarState.navScrollConnection)

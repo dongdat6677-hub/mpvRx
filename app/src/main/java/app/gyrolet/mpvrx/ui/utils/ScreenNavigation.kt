@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -50,6 +51,7 @@ import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
 import app.gyrolet.mpvrx.ui.browser.NavigationBarState
 import app.gyrolet.mpvrx.ui.player.BackAnimationStyle
 import app.gyrolet.mpvrx.ui.player.LocalInAppMusicSheet
+import app.gyrolet.mpvrx.ui.player.PlayerSheetTransitions
 import app.gyrolet.mpvrx.ui.preferences.ScrollableSettingsScreen
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.LocalAppWallpaperActive
@@ -99,16 +101,19 @@ internal fun ScreenNavDisplay(
   val direction = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
   val density = LocalDensity.current
   val peekTravelPx = with(density) { PeekMaxTravel.roundToPx() }
-  val peekOffsetPx = with(density) { PeekOpenOffset.roundToPx() }
   val cardRadiusPx = with(density) { BackCardFallbackRadius.toPx() }
   val cardElevationPx = with(density) { BackCardElevation.toPx() }
   val view = LocalView.current
   val backGesture = remember { BackGestureMemory() }
   val backPreview = remember { BackPreviewState() }
-  // With a wallpaper / animated background the entries are transparent, so a normal slide or
-  // cross-fade shows the outgoing and incoming screens on top of each other (ghosted titles,
-  // doubled lists, jumpy predictive back). Use a sequential fade-through there instead.
-  val wallpaperSeeThrough = LocalAppWallpaperActive.current && !opaqueBackground
+  val wallpaperActive = LocalAppWallpaperActive.current
+  val wallpaperSeeThrough = wallpaperActive && !opaqueBackground
+  // Peek and Card need to show both pages. Give their moving pages the same wallpaper backing
+  // instead of forcing the same fade-through on every style.
+  val backsMovingPages =
+    wallpaperSeeThrough && !reduceMotion && (style == BackAnimationStyle.Peek || style == BackAnimationStyle.Card)
+  val wallpaperNeedsFadeThrough = wallpaperSeeThrough && !backsMovingPages
+  val surfaceBackground = MaterialTheme.colorScheme.background
 
   // Screens at/above [opaqueFrom] (Preferences, Appearance, Wallpaper editor...) draw an opaque
   // surface. Between two such screens the fade-through used for wallpaper mode fades one opaque
@@ -129,14 +134,14 @@ internal fun ScreenNavDisplay(
   }
   val solidHost = opaqueBackground || (topOpaque && settledTopOpaque)
   val backgroundColor by rememberUpdatedState(
-    if (solidHost) MaterialTheme.colorScheme.background else wallpaperAwareBackgroundColor(),
+    if (solidHost) surfaceBackground else wallpaperAwareBackgroundColor(),
   )
 
   /** True when the screen being navigated to, and the one being left, are both opaque. */
   fun opaqueToOpaque(targetIndex: Int): Boolean =
     opaqueBackground || (settledTopOpaque && opaqueFromIndex >= 0 && targetIndex >= opaqueFromIndex)
 
-  // Fade-through and slides are kept out of transparent screens and reduced motion.
+  // Keep the existing fade-through for the other styles on transparent pages.
   val slideThrough = !reduceMotion && style != BackAnimationStyle.SoftFade
 
   fun backTransition(
@@ -168,9 +173,9 @@ internal fun ScreenNavDisplay(
       // [opaqueFrom], otherwise the screen being left is the transparent one.
       val bothOpaque = opaqueToOpaque(backStack.lastIndex) && backStack.lastIndex > opaqueFromIndex
       when {
-        wallpaperSeeThrough && !bothOpaque -> fadeThroughTransition(forward = true, speed, direction, slideThrough)
+        wallpaperNeedsFadeThrough && !bothOpaque -> fadeThroughTransition(forward = true, speed, direction, slideThrough)
         reduceMotion -> softFadeTransition(speed)
-        else -> forwardNavigationTransition(style, direction, speed, peekOffsetPx)
+        else -> forwardNavigationTransition(style, direction, speed)
       }
     },
     popTransitionSpec = {
@@ -185,13 +190,13 @@ internal fun ScreenNavDisplay(
           backTransition(
             edge = NavigationEvent.EDGE_NONE,
             gesture = false,
-            seeThrough = wallpaperSeeThrough && !opaqueToOpaque(backStack.lastIndex),
+            seeThrough = wallpaperNeedsFadeThrough && !opaqueToOpaque(backStack.lastIndex),
           )
       }
     },
     predictivePopTransitionSpec = { edge: Int ->
       // Predictive back: the pop has not been committed yet, so the destination is one below the top.
-      val seeThrough = wallpaperSeeThrough && !opaqueToOpaque(backStack.lastIndex - 1)
+      val seeThrough = wallpaperNeedsFadeThrough && !opaqueToOpaque(backStack.lastIndex - 1)
       // The music sheet owns this Back; it collapses without previewing the screen beneath.
       val suppressed = musicSheet?.isVisible == true
       backGesture.record(initialState.key, targetState.key, edge, seeThrough, suppressed)
@@ -230,15 +235,23 @@ internal fun ScreenNavDisplay(
             onDispose { if (backPreview.previewed == route) backPreview.previewed = null }
           }
         }
+        val previewed = backPreview.previewed
+        val transitionInProgress =
+          previewed != null || enterExit.isRunning || enterExit.currentState != enterExit.targetState
+        val wallpaperBacking =
+          if (backsMovingPages && !entryOpaque && transitionInProgress) {
+            Modifier.drawBehind { PlayerSheetTransitions.drawAppWallpaper(this, view, surfaceBackground) }
+          } else {
+            Modifier
+          }
         // The screen Back is taking away, from the first frame of a gesture until it has left.
         val leaving =
           route !in backStack ||
-            (route == backStack.lastOrNull() && backPreview.previewed.let { it != null && it != route })
+            (route == backStack.lastOrNull() && previewed != null && previewed != route)
         val liftsOff =
           leaving &&
             !reduceMotion &&
-            style != BackAnimationStyle.SoftFade &&
-            (entryOpaque || !LocalAppWallpaperActive.current)
+            (style == BackAnimationStyle.Card || (style == BackAnimationStyle.Expressive && (entryOpaque || !wallpaperActive)))
         val cardFraction by animateFloatAsState(
           targetValue = if (liftsOff) 1f else 0f,
           animationSpec = tween(if (liftsOff) 90 else 240),
@@ -251,7 +264,13 @@ internal fun ScreenNavDisplay(
           Surface(
             Modifier
               .fillMaxSize()
-              .backNavigationCard(view, { cardFraction }, cardRadiusPx, cardElevationPx),
+              .backNavigationCard(
+                view = view,
+                fraction = { cardFraction },
+                fallbackRadiusPx = cardRadiusPx,
+                elevationPx = cardElevationPx,
+                matchDisplayCorners = style == BackAnimationStyle.Expressive,
+              ).then(wallpaperBacking),
             color = androidx.compose.ui.graphics.Color.Transparent,
             contentColor = androidx.compose.material3.contentColorFor(entryColor),
           ) {

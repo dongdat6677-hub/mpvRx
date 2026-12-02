@@ -111,7 +111,7 @@ enum class BackAnimationStyle(
   /** Back drags the screen away with the finger to uncover the dimmed previous one (Telegram). */
   Peek("Peek"),
 
-  /** Back shrinks the screen into a card that slides away, as Android does when leaving an app. */
+  /** Back shrinks the screen into a centered card, then fades it away. */
   Card("Card"),
 
   /** Screens cross-fade in place. */
@@ -305,59 +305,60 @@ fun VideoOpenAnimationOverlay(
       )
     }
     val revealed by remember { derivedStateOf { reveal.value >= 1f } }
-    if (revealed) return@key
+    // A labeled return from this inline key can leave an invalid method in R8's input.
+    if (!revealed) {
+      Canvas(Modifier.fillMaxSize()) {
+        val progress = reveal.value
+        when (style) {
+          VideoOpenAnimation.FadeDark -> drawRect(Color.Black.copy(alpha = 1f - progress))
 
-    Canvas(Modifier.fillMaxSize()) {
-      val progress = reveal.value
-      when (style) {
-        VideoOpenAnimation.FadeDark -> drawRect(Color.Black.copy(alpha = 1f - progress))
+          VideoOpenAnimation.CinemaBars -> {
+            val barFraction =
+              when {
+                progress < 0.55f -> lerp(0.5f, CINEMA_LETTERBOX, RevealEasing.transform(progress / 0.55f))
+                progress < 0.7f -> CINEMA_LETTERBOX
+                else -> lerp(CINEMA_LETTERBOX, 0f, FastOutSlowInEasing.transform((progress - 0.7f) / 0.3f))
+              }
+            // Round outward so the two bars never leave a hairline between them while closed.
+            val barHeight = ceil(size.height * barFraction)
+            drawRect(Color.Black, size = Size(size.width, barHeight))
+            drawRect(Color.Black, topLeft = Offset(0f, size.height - barHeight), size = Size(size.width, barHeight))
+          }
 
-        VideoOpenAnimation.CinemaBars -> {
-          val barFraction =
-            when {
-              progress < 0.55f -> lerp(0.5f, CINEMA_LETTERBOX, RevealEasing.transform(progress / 0.55f))
-              progress < 0.7f -> CINEMA_LETTERBOX
-              else -> lerp(CINEMA_LETTERBOX, 0f, FastOutSlowInEasing.transform((progress - 0.7f) / 0.3f))
+          VideoOpenAnimation.Iris -> {
+            val radius = progress * hypot(size.width / 2f, size.height / 2f)
+            val feather = 32.dp.toPx()
+            if (radius < 1f) {
+              drawRect(Color.Black)
+            } else {
+              val clearUntil = ((radius - feather) / radius).coerceAtLeast(0f)
+              drawRect(
+                Brush.radialGradient(
+                  0f to Color.Transparent,
+                  clearUntil to Color.Transparent,
+                  1f to Color.Black,
+                  center = center,
+                  radius = radius,
+                ),
+              )
             }
-          // Round outward so the two bars never leave a hairline between them while closed.
-          val barHeight = ceil(size.height * barFraction)
-          drawRect(Color.Black, size = Size(size.width, barHeight))
-          drawRect(Color.Black, topLeft = Offset(0f, size.height - barHeight), size = Size(size.width, barHeight))
-        }
+          }
 
-        VideoOpenAnimation.Iris -> {
-          val radius = progress * hypot(size.width / 2f, size.height / 2f)
-          val feather = 32.dp.toPx()
-          if (radius < 1f) {
-            drawRect(Color.Black)
-          } else {
-            val clearUntil = ((radius - feather) / radius).coerceAtLeast(0f)
+          VideoOpenAnimation.SlideUp -> {
+            val edge = 40.dp.toPx()
+            val lift = CurtainEasing.transform(progress) * (size.height + edge)
+            val bottom = size.height - lift
+            if (bottom > 0f) drawRect(Color.Black, size = Size(size.width, bottom))
+            // A soft hem keeps the rising edge from looking like a hard wipe.
             drawRect(
-              Brush.radialGradient(
-                0f to Color.Transparent,
-                clearUntil to Color.Transparent,
-                1f to Color.Black,
-                center = center,
-                radius = radius,
-              ),
+              Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = bottom, endY = bottom + edge),
+              topLeft = Offset(0f, bottom),
+              size = Size(size.width, edge),
             )
           }
-        }
 
-        VideoOpenAnimation.SlideUp -> {
-          val edge = 40.dp.toPx()
-          val lift = CurtainEasing.transform(progress) * (size.height + edge)
-          val bottom = size.height - lift
-          if (bottom > 0f) drawRect(Color.Black, size = Size(size.width, bottom))
-          // A soft hem keeps the rising edge from looking like a hard wipe.
-          drawRect(
-            Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = bottom, endY = bottom + edge),
-            topLeft = Offset(0f, bottom),
-            size = Size(size.width, edge),
-          )
+          VideoOpenAnimation.None -> Unit
         }
-
-        VideoOpenAnimation.None -> Unit
       }
     }
   }

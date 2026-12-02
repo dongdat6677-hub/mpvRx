@@ -27,6 +27,7 @@ import androidx.compose.animation.unveilIn
 import androidx.compose.animation.veilOut
 import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -45,9 +46,6 @@ import kotlin.math.roundToInt
 /** Android's back gesture reports full progress after about this distance on wide windows. */
 internal val PeekMaxTravel = 412.dp
 
-/** Telegram opens a screen with a short slide from the side it will be swiped back to. */
-internal val PeekOpenOffset = 48.dp
-
 internal val NavigationEnterEasing = CubicBezierEasing(0.05f, 0.70f, 0.10f, 1.00f)
 internal val NavigationExitEasing = CubicBezierEasing(0.30f, 0.00f, 0.80f, 0.15f)
 private val EmphasizedEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -59,7 +57,8 @@ private val AccelerateCubicEasing = Easing { fraction -> fraction * fraction * f
 private val PeekScrim = Color.Black.copy(alpha = 0.38f)
 private val PeekOpenScrim = Color.Black.copy(alpha = 0.12f)
 private val CardScrim = Color.Black.copy(alpha = 0.32f)
-private const val CARD_SCALE = 0.9f
+private const val CARD_PREVIEW_SCALE = 0.78f
+private const val CARD_EXIT_SCALE = 0.70f
 private const val BACK_SPRING_STIFFNESS = 520f
 
 // Navigation 3 maps gesture progress through each tween's easing; the duration is not used.
@@ -98,19 +97,37 @@ internal fun GraphicsLayerScope.applyTabPageMotion(
   style: BackAnimationStyle,
   distance: Float,
 ) {
-  val (fade, shrink) =
-    when (style) {
-      BackAnimationStyle.Expressive -> 0.20f to 0.040f
-      BackAnimationStyle.Peek -> 0.06f to 0f
-      BackAnimationStyle.Card -> 0.14f to 0.045f
-      BackAnimationStyle.SoftFade -> 0.10f to 0f
+  when (style) {
+    BackAnimationStyle.Expressive -> {
+      alpha = 1f - 0.20f * distance
+      scaleX = 1f - 0.040f * distance
+      scaleY = scaleX
     }
-  alpha = 1f - fade * distance
-  if (shrink > 0f) {
-    val scale = 1f - shrink * distance
-    scaleX = scale
-    scaleY = scale
+    BackAnimationStyle.Peek -> Unit // The pager supplies the edge-to-edge slide.
+    BackAnimationStyle.Card -> applyTabCardMotion(distance)
+    BackAnimationStyle.SoftFade -> alpha = 1f - 0.10f * distance
   }
+}
+
+/** Preview a return to Home or a direct tab jump without paging through intermediate tabs. */
+internal fun GraphicsLayerScope.applyTabRevealMotion(
+  style: BackAnimationStyle,
+  progress: Float,
+  direction: Int,
+) {
+  when (style) {
+    BackAnimationStyle.Peek -> translationX = direction * min(size.width, PeekMaxTravel.toPx()) * 0.32f * progress
+    BackAnimationStyle.Card -> applyTabCardMotion(progress)
+    BackAnimationStyle.Expressive, BackAnimationStyle.SoftFade -> Unit
+  }
+}
+
+private fun GraphicsLayerScope.applyTabCardMotion(progress: Float) {
+  if (progress <= 0f) return
+  scaleX = 1f - (1f - CARD_PREVIEW_SCALE) * progress
+  scaleY = scaleX
+  shape = RoundedCornerShape(24.dp * progress)
+  clip = true
 }
 
 /** The fade used for every style when reduced motion is on, and by [BackAnimationStyle.SoftFade]. */
@@ -137,11 +154,10 @@ internal fun forwardNavigationTransition(
   style: BackAnimationStyle,
   direction: Int,
   speed: Float,
-  peekOffsetPx: Int,
 ): ContentTransform =
   when (style) {
     BackAnimationStyle.Expressive -> expressiveForward(direction, speed)
-    BackAnimationStyle.Peek -> peekForward(direction, speed, peekOffsetPx)
+    BackAnimationStyle.Peek -> peekForward(direction, speed)
     BackAnimationStyle.Card -> cardForward(speed)
     BackAnimationStyle.SoftFade -> softFadeTransition(speed)
   }
@@ -161,7 +177,7 @@ internal fun backNavigationTransition(
   when (style) {
     BackAnimationStyle.Expressive -> expressiveBack(direction, speed)
     BackAnimationStyle.Peek -> if (gesture) peekGesture(direction, peekTravelPx) else peekFinish(direction, speed)
-    BackAnimationStyle.Card -> if (gesture) cardGesture(direction) else cardFinish(direction, speed)
+    BackAnimationStyle.Card -> if (gesture) cardGesture() else cardFinish(speed)
     BackAnimationStyle.SoftFade -> softFadeTransition(speed)
   }
 
@@ -197,17 +213,15 @@ private fun expressiveBack(
     )
 }
 
-// Telegram: a short slide and fade in. The dim keeps the old screen drawn until the new one covers it.
+// The new page covers the old one edge-first, without shrinking or fading through it.
 private fun peekForward(
   direction: Int,
   speed: Float,
-  offsetPx: Int,
 ): ContentTransform {
-  val duration = navigationDurationMillis(speed, 220)
-  return (
-    slideInHorizontally(tween(duration, easing = NavigationEnterEasing)) { direction * offsetPx } +
-      fadeIn(tween(duration, easing = NavigationEnterEasing))
-  ) togetherWith veilOut(tween(duration, easing = LinearEasing), targetColor = PeekOpenScrim)
+  val duration = navigationDurationMillis(speed, 280)
+  return slideInHorizontally(tween(duration, easing = NavigationEnterEasing)) { width ->
+    direction * width
+  } togetherWith veilOut(tween(duration, easing = LinearEasing), targetColor = PeekOpenScrim)
 }
 
 /** Telegram: the screen follows the finger and uncovers the dimmed previous screen. */
@@ -232,47 +246,35 @@ private fun peekFinish(
     ) { width -> direction * width }
 }
 
-// Android: the new screen grows out of a card while the old one recedes into the dim.
+// Only the new card moves; the underlying screen stays in place.
 private fun cardForward(speed: Float): ContentTransform {
   val duration = navigationDurationMillis(speed, 300)
   return (
-    scaleIn(tween(duration, easing = NavigationEnterEasing), initialScale = 0.92f) +
+    scaleIn(tween(duration, easing = NavigationEnterEasing), initialScale = CARD_PREVIEW_SCALE) +
       fadeIn(tween(duration * 2 / 3, easing = NavigationEnterEasing))
-  ) togetherWith
-    (
-      scaleOut(tween(duration, easing = NavigationEnterEasing), targetScale = 0.96f) +
-        veilOut(tween(duration, easing = LinearEasing), targetColor = CardScrim)
-    )
+  ) togetherWith veilOut(tween(duration, easing = LinearEasing), targetColor = CardScrim)
 }
 
-/** Android's own back animation: the screen shrinks toward the far edge, then slides away. */
-private fun cardGesture(direction: Int): ContentTransform =
+private fun cardGesture(): ContentTransform =
   unveilIn(tween(GESTURE_SPAN_MILLIS, easing = LinearEasing), initialColor = CardScrim) togetherWith
     scaleOut(
       tween(GESTURE_SPAN_MILLIS, easing = LinearOutSlowInEasing),
-      targetScale = CARD_SCALE,
-      transformOrigin = cardOrigin(direction),
+      targetScale = CARD_PREVIEW_SCALE,
+      transformOrigin = TransformOrigin.Center,
     )
 
-private fun cardFinish(
-  direction: Int,
-  speed: Float,
-): ContentTransform {
-  val stiffness = navigationSpringStiffness(BACK_SPRING_STIFFNESS, speed)
-  return unveilIn(spring(dampingRatio = 1f, stiffness = stiffness), initialColor = CardScrim) togetherWith
+private fun cardFinish(speed: Float): ContentTransform {
+  val duration = navigationDurationMillis(speed, 280)
+  return unveilIn(tween(duration, easing = LinearOutSlowInEasing), initialColor = CardScrim) togetherWith
     (
       scaleOut(
-        spring(dampingRatio = 1f, stiffness = stiffness),
-        targetScale = CARD_SCALE,
-        transformOrigin = cardOrigin(direction),
+        tween(duration, easing = NavigationEnterEasing),
+        targetScale = CARD_EXIT_SCALE,
+        transformOrigin = TransformOrigin.Center,
       ) +
-        slideOutHorizontally(
-          spring(dampingRatio = 1f, stiffness = stiffness, visibilityThreshold = IntOffset.VisibilityThreshold),
-        ) { width -> direction * width }
+        fadeOut(tween(duration / 2, delayMillis = duration / 2, easing = LinearOutSlowInEasing))
     )
 }
-
-private fun cardOrigin(direction: Int) = TransformOrigin(if (direction > 0) 0.9f else 0.1f, 0.5f)
 
 /**
  * Navigation 3 previews a back gesture with the predictive spec but finishes it with the pop spec,
@@ -324,19 +326,20 @@ internal class BackPreviewState {
 }
 
 /**
- * Lifts a leaving screen off the display: the display's own corner radii, so nothing changes at
- * rest, and a shadow over the screen it uncovers. [fraction] fades the treatment in and out.
+ * Rounds and lifts a leaving screen. [fraction] fades the treatment in and out so the page
+ * remains unchanged at rest.
  */
 internal fun Modifier.backNavigationCard(
   view: View,
   fraction: () -> Float,
   fallbackRadiusPx: Float,
   elevationPx: Float,
+  matchDisplayCorners: Boolean,
 ): Modifier =
   graphicsLayer {
     val amount = fraction()
     if (amount <= 0f) return@graphicsLayer
-    val insets = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) view.rootWindowInsets else null
+    val insets = if (matchDisplayCorners && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) view.rootWindowInsets else null
 
     fun radius(position: Int): Float {
       val corner =
