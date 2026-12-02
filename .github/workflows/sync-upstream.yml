@@ -1,0 +1,76 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-sync-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync upstream and work branches
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch remotes
+        run: |
+          git remote add upstream https://github.com/Riteshp2001/mpvRx.git
+          git fetch origin --prune
+          git fetch upstream --prune
+
+      - name: Fast-forward default branch
+        run: |
+          set -euo pipefail
+
+          DEFAULT_BRANCH="master"
+
+          git checkout --force -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+
+          git merge --ff-only "upstream/$DEFAULT_BRANCH"
+
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+
+      - name: Update work branches
+        run: |
+          set -euo pipefail
+
+          DEFAULT_BRANCH="master"
+
+          while IFS= read -r branch; do
+            [ -n "$branch" ] || continue
+
+            echo "===== Updating $branch ====="
+
+            git checkout --force -B "$branch" "origin/$branch"
+
+            if ! git merge --no-edit "upstream/$DEFAULT_BRANCH"; then
+              git merge --abort || true
+              echo "::warning::Conflict in $branch. Branch was left unchanged."
+              continue
+            fi
+
+            git push origin "HEAD:refs/heads/$branch"
+
+            echo "===== Updated $branch ====="
+
+          done < <(
+            git for-each-ref \
+              --format='%(refname:strip=3)' \
+              refs/remotes/origin/work/
+          )
