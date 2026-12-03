@@ -21,6 +21,13 @@ dependencyResolutionManagement {
   repositories {
     google()
     mavenCentral()
+    maven {
+      name = "MozillaGeckoView"
+      url = uri("https://maven.mozilla.org/maven2/")
+      content {
+        includeGroup("org.mozilla.geckoview")
+      }
+    }
     exclusiveContent {
       forRepository {
         ivy {

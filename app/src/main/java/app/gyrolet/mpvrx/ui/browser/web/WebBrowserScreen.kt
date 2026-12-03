@@ -1,0 +1,488 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package app.gyrolet.mpvrx.ui.browser.web
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.weight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import app.gyrolet.mpvrx.preferences.WebBrowserPreferences
+import app.gyrolet.mpvrx.presentation.Screen
+import app.gyrolet.mpvrx.presentation.components.AppTextField
+import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserSessionManager
+import app.gyrolet.mpvrx.utils.media.MediaUtils
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.ui.utils.LocalBackStack
+import app.gyrolet.mpvrx.ui.utils.NavigationBackHandler
+import app.gyrolet.mpvrx.ui.utils.popSafely
+import kotlinx.serialization.Serializable
+import kotlinx.coroutines.flow.collect
+import org.koin.compose.koinInject
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+
+@Serializable
+object WebBrowserScreen : Screen {
+    @Composable
+    override fun Content() {
+        WebBrowserContent()
+    }
+}
+
+@Composable
+private fun WebBrowserContent() {
+    val sessionManager = koinInject<BrowserSessionManager>()
+    val preferences = koinInject<WebBrowserPreferences>()
+    val backStack = LocalBackStack.current
+    val focusManager = LocalFocusManager.current
+
+    val isTopScreen = backStack.lastOrNull() == WebBrowserScreen
+
+    val (session, tabState) = remember(sessionManager) {
+        val existingSession = sessionManager.getSession(DEFAULT_TAB_ID)
+
+        val session = existingSession
+            ?: sessionManager.createSession(
+                tabId = DEFAULT_TAB_ID,
+                privateMode = false,
+                javaScriptEnabled = preferences.javaScriptEnabled.get(),
+                desktopMode = preferences.desktopMode.get(),
+                blockPopups = preferences.blockPopups.get(),
+            )
+
+        val tabState = requireNotNull(
+            sessionManager.getTabState(DEFAULT_TAB_ID),
+        ) {
+            "BrowserTabState was not created for the browser session."
+        }
+
+        session to tabState
+    }
+
+    val context = LocalContext.current
+
+    LaunchedEffect(tabState, context) {
+        tabState.refreshMicrophonePermission(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        tabState.refreshMicrophonePermission(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var launchedAndroidRequestId by remember(tabState) {
+        mutableStateOf<Long?>(null)
+    }
+
+    val browserPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val completedRequestId = launchedAndroidRequestId
+        launchedAndroidRequestId = null
+        if (completedRequestId != null) {
+            tabState.permissionController.resolveAndroidPermission(
+                completedRequestId,
+                granted,
+            )
+        }
+    }
+
+    val androidPermissionRequest = tabState.permissionController.activeAndroidRequest
+    LaunchedEffect(
+        androidPermissionRequest?.id,
+        isTopScreen,
+        launchedAndroidRequestId,
+    ) {
+        val request = androidPermissionRequest ?: return@LaunchedEffect
+        if (!isTopScreen || launchedAndroidRequestId != null) {
+            return@LaunchedEffect
+        }
+
+        val alreadyGranted =
+            (request.permission == Manifest.permission.POST_NOTIFICATIONS &&
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) ||
+                ContextCompat.checkSelfPermission(context, request.permission) ==
+                PackageManager.PERMISSION_GRANTED
+
+        if (alreadyGranted) {
+            tabState.permissionController.resolveAndroidPermission(request.id, true)
+        } else {
+            launchedAndroidRequestId = request.id
+            browserPermissionLauncher.launch(request.permission)
+        }
+    }
+
+    val websitePermissionPrompt = tabState.permissionController.activePrompt
+    var address by remember(session) {
+        mutableStateOf(tabState.url)
+    }
+
+    LaunchedEffect(session) {
+        if (tabState.url.isBlank()) {
+            tabState.loadUrl(preferences.homePage.get())
+        }
+    }
+
+    LaunchedEffect(tabState) {
+        preferences.blockPopups.changes().collect { enabled ->
+            tabState.setBlockPopups(enabled)
+        }
+    }
+
+    LaunchedEffect(tabState.url) {
+        address = tabState.url
+    }
+
+    fun navigateToAddress() {
+        val target = resolveBrowserAddress(address)
+        if (target.isNotEmpty()) {
+            tabState.loadUrl(target)
+            focusManager.clearFocus()
+        }
+    }
+
+    NavigationBackHandler(enabled = isTopScreen) {
+        if (tabState.canGoBack) {
+            tabState.goBack()
+        } else {
+            backStack.popSafely()
+        }
+    }
+
+    DisposableEffect(session, isTopScreen) {
+        sessionManager.setTabActive(DEFAULT_TAB_ID, isTopScreen)
+        sessionManager.setTabFocused(DEFAULT_TAB_ID, isTopScreen)
+
+        onDispose {
+            sessionManager.setTabFocused(DEFAULT_TAB_ID, false)
+            sessionManager.setTabActive(DEFAULT_TAB_ID, false)
+        }
+    }
+
+    DisposableEffect(tabState) {
+        onDispose {
+            tabState.cancelPendingPermissions()
+        }
+    }
+
+    if (isTopScreen) {
+        websitePermissionPrompt?.let { prompt ->
+            AlertDialog(
+                onDismissRequest = {
+                    tabState.permissionController.dismiss(prompt.id)
+                },
+                title = {
+                    Text("Yêu cầu quyền từ trang web")
+                },
+                text = {
+                    Text(
+                        "${prompt.origin} muốn sử dụng ${prompt.kind.displayName}.",
+                        modifier = Modifier.onGloballyPositioned {
+                            tabState.permissionController.notifyPromptShown(prompt.id)
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            tabState.permissionController.resolve(prompt.id, true)
+                        },
+                    ) {
+                        Text("Cho phép")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            tabState.permissionController.resolve(prompt.id, false)
+                        },
+                    ) {
+                        Text("Chặn")
+                    }
+                },
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            IconButton(
+                onClick = {
+                    tabState.loadUrl(preferences.homePage.get())
+                    focusManager.clearFocus()
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.RoundedFilled.Home,
+                    contentDescription = "Home",
+                )
+            }
+
+            AppTextField(
+                value = address,
+                onValueChange = { address = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = {
+                    androidx.compose.material3.Text("Search or enter address")
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.RoundedFilled.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                trailingIcon = {
+                    if (address.isNotEmpty()) {
+                        IconButton(
+                            onClick = { address = "" },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.RoundedFilled.Close,
+                                contentDescription = "Clear address",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = { navigateToAddress() },
+                ),
+                shape = RoundedCornerShape(24.dp),
+            )
+
+            IconButton(
+                onClick = {
+                    if (tabState.isLoading) {
+                        tabState.stop()
+                    } else if (tabState.url.isNotBlank()) {
+                        tabState.reload()
+                    } else {
+                        tabState.loadUrl(preferences.homePage.get())
+                    }
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = if (tabState.isLoading) {
+                        Icons.RoundedFilled.Close
+                    } else {
+                        Icons.RoundedFilled.Refresh
+                    },
+                    contentDescription = if (tabState.isLoading) {
+                        "Stop loading"
+                    } else {
+                        "Reload",
+                    },
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = { tabState.goBack() },
+                enabled = tabState.canGoBack,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.RoundedFilled.ArrowBack,
+                    contentDescription = "Back",
+                )
+            }
+
+            IconButton(
+                onClick = { tabState.goForward() },
+                enabled = tabState.canGoForward,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.RoundedFilled.ArrowForward,
+                    contentDescription = "Forward",
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (tabState.isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(
+                            tabState.progress.coerceIn(0, 100) / 100f,
+                        )
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+
+        if (tabState.detectedStreams.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "Luồng media (${tabState.detectedStreams.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+
+                tabState.detectedStreams.take(3).forEach { stream ->
+                    Text(
+                        text = "${stream.type} · ${
+                            stream.pageTitle.ifBlank { stream.url }
+                        }",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                MediaUtils.playFile(
+                                    source = stream.url,
+                                    context = context,
+                                    launchSource = "web_browser",
+                                    title = stream.pageTitle.ifBlank { stream.url },
+                                    headers = mapOf("Referer" to stream.pageUrl),
+                                )
+                            }
+                            .padding(vertical = 6.dp),
+                        maxLines = 1,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        AndroidView(
+            factory = { context ->
+                createGeckoView(context, session)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            onRelease = { view ->
+                view.releaseSession()
+            },
+        )
+    }
+}
+
+private fun resolveBrowserAddress(input: String): String {
+    val value = input.trim()
+    if (value.isEmpty()) return ""
+
+    val hasWhitespace = value.any(Char::isWhitespace)
+
+    if (!hasWhitespace) {
+        if (
+            value.startsWith("http://", ignoreCase = true) ||
+            value.startsWith("https://", ignoreCase = true) ||
+            value.startsWith("about:", ignoreCase = true) ||
+            value.startsWith("file:", ignoreCase = true) ||
+            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://").containsMatchIn(value)
+        ) {
+            return value
+        }
+
+        if (
+            value.contains('.') ||
+            value.equals("localhost", ignoreCase = true) ||
+            value.startsWith("localhost:", ignoreCase = true)
+        ) {
+            return "https://$value"
+        }
+    }
+
+    return "https://www.google.com/search?q=${Uri.encode(value)}"
+}
+
+private fun createGeckoView(
+    context: Context,
+    session: GeckoSession,
+): GeckoView {
+    return GeckoView(context).apply {
+        setSession(session)
+    }
+}
+
+private const val DEFAULT_TAB_ID = "web-browser-default"

@@ -27,6 +27,7 @@ import app.gyrolet.mpvrx.database.repository.VideoMetadataCacheRepository
 import app.gyrolet.mpvrx.di.DatabaseModule
 import app.gyrolet.mpvrx.di.FileManagerModule
 import app.gyrolet.mpvrx.di.PreferencesModule
+import app.gyrolet.mpvrx.di.WebBrowserModule
 import app.gyrolet.mpvrx.domain.network.NetworkImageRepository
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
@@ -180,6 +181,7 @@ class App :
       androidContext(this@App)
       modules(
         PreferencesModule,
+        WebBrowserModule,
         DatabaseModule,
         FileManagerModule,
         app.gyrolet.mpvrx.di.domainModule,

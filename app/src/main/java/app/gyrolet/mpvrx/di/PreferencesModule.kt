@@ -25,6 +25,7 @@ import app.gyrolet.mpvrx.preferences.SecureFolderPreferences
 import app.gyrolet.mpvrx.preferences.SeerrPreferences
 import app.gyrolet.mpvrx.preferences.SettingsManager
 import app.gyrolet.mpvrx.preferences.SubtitlesPreferences
+import app.gyrolet.mpvrx.preferences.WebBrowserPreferences
 import app.gyrolet.mpvrx.preferences.YtdlPreferences
 import app.gyrolet.mpvrx.preferences.preference.AndroidPreferenceStore
 import app.gyrolet.mpvrx.preferences.preference.PreferenceStore
@@ -45,6 +46,7 @@ val PreferencesModule =
     singleOf(::AudioPreferences)
     singleOf(::AdvancedPreferences)
     single { BrowserPreferences(get(), androidContext()) }
+    singleOf(::WebBrowserPreferences)
     singleOf(::FoldersPreferences)
     singleOf(::NetworkBookmarkPreferences)
     singleOf(::AiPreferences)

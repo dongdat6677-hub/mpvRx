@@ -108,6 +108,7 @@ import app.gyrolet.mpvrx.ui.browser.cards.VideoCardUiConfig
 import app.gyrolet.mpvrx.ui.browser.cards.mediaSelectionNeighbors
 import app.gyrolet.mpvrx.ui.browser.components.BrowserBottomBar
 import app.gyrolet.mpvrx.ui.browser.components.BrowserTopBar
+import app.gyrolet.mpvrx.ui.browser.components.BrowserTopBarActionButton
 import app.gyrolet.mpvrx.ui.browser.components.ExpressiveScrollBar
 import app.gyrolet.mpvrx.ui.browser.components.fastScrollGlyph
 import app.gyrolet.mpvrx.ui.browser.components.mediaItemMotion
@@ -763,6 +764,17 @@ object FolderListScreen : Screen {
                 onSearchClick = {
                   internalIsSearching = !internalIsSearching
                   if (!internalIsSearching) internalSearchQuery = ""
+                },
+                postSearchActions = {
+                  BrowserTopBarActionButton(
+                    icon = Icons.RoundedFilled.Language,
+                    contentDescription = "Web Browser",
+                    onClick = {
+                      backstack.navigateTo(
+                        app.gyrolet.mpvrx.ui.browser.web.WebBrowserScreen
+                      )
+                    },
+                  )
                 },
                 onSettingsClick = {
                   backstack.navigateTo(app.gyrolet.mpvrx.ui.preferences.PreferencesScreen)

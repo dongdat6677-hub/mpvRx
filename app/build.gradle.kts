@@ -450,6 +450,7 @@ dependencies {
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.timber)
   implementation(libs.okhttp)
+  implementation(libs.geckoview.nightly)
   implementation(libs.jsoup)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.exoplayer.core)
