@@ -3,7 +3,7 @@
  */
 package app.gyrolet.mpvrx.ui.browser.web.engine
 
-import android.annotation.MainThread
+import androidx.annotation.MainThread
 import android.os.Looper
 import android.net.Uri
 import android.os.Handler

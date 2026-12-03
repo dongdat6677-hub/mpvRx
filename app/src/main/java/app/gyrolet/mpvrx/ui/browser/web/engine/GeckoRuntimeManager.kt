@@ -4,7 +4,7 @@
 
 package app.gyrolet.mpvrx.ui.browser.web.engine
 
-import android.annotation.MainThread
+import androidx.annotation.MainThread
 import android.content.Context
 import android.os.Looper
 import org.mozilla.geckoview.GeckoRuntime

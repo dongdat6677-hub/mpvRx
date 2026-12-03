@@ -229,20 +229,17 @@ class BrowserTabState(
                 ): GeckoResult<Int> {
                     val result = GeckoResult<Int>()
 
-                    val delegate = GeckoSession.PermissionDelegate
-                    val contentPermission =
-                        GeckoSession.PermissionDelegate.ContentPermission
 
                     if (
                         perm.permission !=
-                        delegate.PERMISSION_DESKTOP_NOTIFICATION
+                        GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION
                     ) {
-                        result.complete(contentPermission.VALUE_DENY)
+                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
                         return result
                     }
 
                     when (perm.value) {
-                        contentPermission.VALUE_ALLOW -> {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW -> {
                             // Website approval is already stored by GeckoView.
                             // Re-check Android permission in case it was revoked.
                             permissionController.requestAndroidPermission(
@@ -251,9 +248,9 @@ class BrowserTabState(
                                 onResult = { androidGranted ->
                                     result.complete(
                                         if (androidGranted) {
-                                            contentPermission.VALUE_ALLOW
+                                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
                                         } else {
-                                            contentPermission.VALUE_DENY
+                                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
                                         },
                                     )
                                 },
@@ -261,8 +258,8 @@ class BrowserTabState(
                             return result
                         }
 
-                        contentPermission.VALUE_DENY -> {
-                            result.complete(contentPermission.VALUE_DENY)
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY -> {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
                             return result
                         }
 
@@ -275,7 +272,7 @@ class BrowserTabState(
                         onPromptShown = perm::notifyShown,
                         onDecision = { websiteGranted ->
                             if (!websiteGranted) {
-                                result.complete(contentPermission.VALUE_DENY)
+                                result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
                             } else {
                                 permissionController.requestAndroidPermission(
                                     kind = BrowserPermissionKind.NOTIFICATIONS,
@@ -283,9 +280,9 @@ class BrowserTabState(
                                     onResult = { androidGranted ->
                                         result.complete(
                                             if (androidGranted) {
-                                                contentPermission.VALUE_ALLOW
+                                                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
                                             } else {
-                                                contentPermission.VALUE_DENY
+                                                GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
                                             },
                                         )
                                     },
