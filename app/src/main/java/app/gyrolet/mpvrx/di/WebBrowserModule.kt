@@ -12,4 +12,5 @@ import org.koin.dsl.module
 val WebBrowserModule = module {
   single { GeckoRuntimeManager(androidContext()) }
   single { BrowserSessionManager(get()) }
+  single { app.gyrolet.mpvrx.ui.browser.web.engine.BrowserExtensionManager(get()) }
 }

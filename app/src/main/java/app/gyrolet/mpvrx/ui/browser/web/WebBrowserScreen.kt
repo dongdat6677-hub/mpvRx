@@ -51,6 +51,7 @@ import app.gyrolet.mpvrx.preferences.WebBrowserPreferences
 import app.gyrolet.mpvrx.presentation.Screen
 import app.gyrolet.mpvrx.presentation.components.AppTextField
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserSessionManager
+import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserExtensionManager
 import app.gyrolet.mpvrx.utils.media.MediaUtils
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -77,11 +78,19 @@ object WebBrowserScreen : Screen {
 @Composable
 private fun WebBrowserContent() {
     val sessionManager = koinInject<BrowserSessionManager>()
+    val extensionManager = koinInject<BrowserExtensionManager>()
+    val extensionState = extensionManager.state
     val preferences = koinInject<WebBrowserPreferences>()
+    var showExtensionDialog by remember { mutableStateOf(false) }
+
     val backStack = LocalBackStack.current
     val focusManager = LocalFocusManager.current
 
     val isTopScreen = backStack.lastOrNull() == WebBrowserScreen
+
+    LaunchedEffect(extensionManager, isTopScreen) {
+        if (isTopScreen) extensionManager.refresh()
+    }
 
     val (session, tabState) = remember(sessionManager) {
         val existingSession = sessionManager.getSession(DEFAULT_TAB_ID)
@@ -257,6 +266,79 @@ private fun WebBrowserContent() {
         }
     }
 
+    if (isTopScreen && showExtensionDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!extensionState.busy) showExtensionDialog = false
+            },
+            title = {
+                Text("uBlock Origin")
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        when {
+                            extensionState.busy -> "Đang xử lý..."
+                            extensionState.installed && extensionState.enabled ->
+                                "Đã cài đặt và đang bật."
+                            extensionState.installed ->
+                                "Đã cài đặt nhưng đang tắt."
+                            else -> "Chưa cài đặt."
+                        }
+                    )
+                    extensionState.error?.let { error ->
+                        Text(
+                            error,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row {
+                    if (extensionState.installed) {
+                        TextButton(
+                            enabled = !extensionState.busy,
+                            onClick = {
+                                extensionManager.setEnabled(!extensionState.enabled)
+                            },
+                        ) {
+                            Text(if (extensionState.enabled) "Tắt" else "Bật")
+                        }
+
+                        TextButton(
+                            enabled = !extensionState.busy,
+                            onClick = { extensionManager.uninstall() },
+                        ) {
+                            Text("Gỡ")
+                        }
+                    } else {
+                        TextButton(
+                            enabled = !extensionState.busy,
+                            onClick = {
+                                extensionManager.install(
+                                    "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+                                )
+                            },
+                        ) {
+                            Text("Cài đặt")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showExtensionDialog = false },
+                    enabled = !extensionState.busy,
+                ) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -376,6 +458,22 @@ private fun WebBrowserContent() {
             }
 
             Spacer(modifier = Modifier.weight(1f))
+
+            TextButton(
+                onClick = {
+                    showExtensionDialog = true
+                    extensionManager.refresh()
+                },
+                enabled = !extensionState.busy,
+            ) {
+                Text(
+                    if (extensionState.installed) {
+                        "uBlock ${if (extensionState.enabled) "ON" else "OFF"}"
+                    } else {
+                        "uBlock"
+                    }
+                )
+            }
         }
 
         Box(
