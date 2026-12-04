@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 
 data class BrowserExtensionState(
     val installed: Boolean = false,
@@ -39,12 +40,13 @@ class BrowserExtensionManager(
             .list()
             .accept({ extensions ->
                 mainHandler.post {
-                    installedExtension = extensions.firstOrNull {
-                        it.id == UBLOCK_ORIGIN_ID
-                    }
+                    installedExtension = extensions
+                        .orEmpty()
+                        .firstOrNull { it.id == UBLOCK_ORIGIN_ID }
+
                     state = state.copy(
                         installed = installedExtension != null,
-                        enabled = installedExtension?.enabled == true,
+                        enabled = installedExtension?.metaData?.enabled == true,
                         busy = false,
                         error = null
                     )
@@ -53,7 +55,7 @@ class BrowserExtensionManager(
                 mainHandler.post {
                     state = state.copy(
                         busy = false,
-                        error = error.message ?: "Không thể tải danh sách extension."
+                        error = error?.message ?: "Không thể tải danh sách extension."
                     )
                 }
             })
@@ -64,36 +66,46 @@ class BrowserExtensionManager(
      */
     fun install(uri: String) {
         if (state.busy || uri.isBlank()) return
-
         state = state.copy(busy = true, error = null)
 
         runtimeManager.getOrCreate().webExtensionController
             .install(uri)
             .accept({ extension ->
                 mainHandler.post {
-                    if (extension.id != UBLOCK_ORIGIN_ID) {
-                        runtimeManager.getOrCreate().webExtensionController
-                            .uninstall(extension)
-                            .accept({}, {})
-                        state = state.copy(
-                            busy = false,
-                            error = "Extension ID không khớp với uBlock Origin chính thức."
-                        )
-                    } else {
-                        installedExtension = extension
-                        state = state.copy(
-                            installed = true,
-                            enabled = true,
-                            busy = false,
-                            error = null
-                        )
+                    when {
+                        extension == null -> {
+                            state = state.copy(
+                                busy = false,
+                                error = "Không nhận được kết quả cài đặt extension."
+                            )
+                        }
+
+                        extension.id != UBLOCK_ORIGIN_ID -> {
+                            runtimeManager.getOrCreate().webExtensionController
+                                .uninstall(extension)
+                                .accept({}, {})
+                            state = state.copy(
+                                busy = false,
+                                error = "Extension ID không khớp với uBlock Origin chính thức."
+                            )
+                        }
+
+                        else -> {
+                            installedExtension = extension
+                            state = state.copy(
+                                installed = true,
+                                enabled = extension.metaData.enabled,
+                                busy = false,
+                                error = null
+                            )
+                        }
                     }
                 }
             }, { error ->
                 mainHandler.post {
                     state = state.copy(
                         busy = false,
-                        error = error.message ?: "Cài đặt uBlock Origin thất bại."
+                        error = error?.message ?: "Cài đặt uBlock Origin thất bại."
                     )
                 }
             })
@@ -112,26 +124,33 @@ class BrowserExtensionManager(
 
         val controller = runtimeManager.getOrCreate().webExtensionController
         val result = if (enabled) {
-            controller.enable(extension, org.mozilla.geckoview.WebExtensionController.EnableSource.USER)
+            controller.enable(extension, WebExtensionController.EnableSource.USER)
         } else {
-            controller.disable(extension, org.mozilla.geckoview.WebExtensionController.EnableSource.USER)
+            controller.disable(extension, WebExtensionController.EnableSource.USER)
         }
 
         result.accept({ updated ->
             mainHandler.post {
-                installedExtension = updated
-                state = state.copy(
-                    installed = true,
-                    enabled = updated.enabled,
-                    busy = false,
-                    error = null
-                )
+                if (updated == null) {
+                    state = state.copy(
+                        busy = false,
+                        error = "Không nhận được trạng thái extension sau khi thay đổi."
+                    )
+                } else {
+                    installedExtension = updated
+                    state = state.copy(
+                        installed = true,
+                        enabled = updated.metaData.enabled,
+                        busy = false,
+                        error = null
+                    )
+                }
             }
         }, { error ->
             mainHandler.post {
                 state = state.copy(
                     busy = false,
-                    error = error.message ?: "Không thể thay đổi trạng thái extension."
+                    error = error?.message ?: "Không thể thay đổi trạng thái extension."
                 )
             }
         })
@@ -159,7 +178,7 @@ class BrowserExtensionManager(
                 mainHandler.post {
                     state = state.copy(
                         busy = false,
-                        error = error.message ?: "Gỡ extension thất bại."
+                        error = error?.message ?: "Gỡ extension thất bại."
                     )
                 }
             })
