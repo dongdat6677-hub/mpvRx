@@ -50,11 +50,6 @@ class BrowserExtensionManager(
     private var installedExtension: WebExtension? = null
     private var resolvePending: ((Boolean) -> Unit)? = null
 
-    init {
-        runtimeManager.getOrCreate().webExtensionController
-            .setPromptDelegate(promptDelegate)
-    }
-
     private val promptDelegate =
         object : WebExtensionController.PromptDelegate {
 
@@ -135,6 +130,11 @@ class BrowserExtensionManager(
             }
         }
 
+    init {
+        runtimeManager.getOrCreate().webExtensionController
+            .setPromptDelegate(promptDelegate)
+    }
+
     private fun requestPrompt(
         extension: WebExtension,
         kind: ExtensionPromptKind,
@@ -151,7 +151,7 @@ class BrowserExtensionManager(
 
             resolvePending = resolver
             pendingPrompt = BrowserExtensionPrompt(
-                name = extension.metaData.name,
+                name = extension.metaData.name ?: extension.id,
                 kind = kind,
                 permissions = permissions.toList(),
                 origins = origins.toList(),

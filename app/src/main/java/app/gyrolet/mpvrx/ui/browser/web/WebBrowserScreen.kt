@@ -52,6 +52,7 @@ import app.gyrolet.mpvrx.presentation.Screen
 import app.gyrolet.mpvrx.presentation.components.AppTextField
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserSessionManager
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserExtensionManager
+import app.gyrolet.mpvrx.ui.browser.web.engine.ExtensionPromptKind
 import app.gyrolet.mpvrx.utils.media.MediaUtils
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
