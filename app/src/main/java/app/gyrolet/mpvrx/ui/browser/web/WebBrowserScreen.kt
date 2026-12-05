@@ -80,6 +80,7 @@ private fun WebBrowserContent() {
     val sessionManager = koinInject<BrowserSessionManager>()
     val extensionManager = koinInject<BrowserExtensionManager>()
     val extensionState = extensionManager.state
+    val extensionPrompt = extensionManager.pendingPrompt
     val preferences = koinInject<WebBrowserPreferences>()
     var showExtensionDialog by remember { mutableStateOf(false) }
 
@@ -337,6 +338,69 @@ private fun WebBrowserContent() {
                 }
             },
         )
+    }
+
+    if (isTopScreen) {
+        val prompt = extensionManager.pendingPrompt
+        if (prompt != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    extensionManager.resolvePrompt(false)
+                },
+                title = {
+                    Text(
+                        when (prompt.kind) {
+                            ExtensionPromptKind.INSTALL -> "Cài đặt extension"
+                            ExtensionPromptKind.UPDATE -> "Cập nhật quyền extension"
+                            ExtensionPromptKind.OPTIONAL -> "Yêu cầu quyền bổ sung"
+                        }
+                    )
+                },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(prompt.name)
+                        if (prompt.permissions.isNotEmpty()) {
+                            Text("Quyền:")
+                            prompt.permissions.forEach { Text("• $it") }
+                        }
+                        if (prompt.origins.isNotEmpty()) {
+                            Text("Quyền truy cập website:")
+                            prompt.origins.forEach { Text("• $it") }
+                        }
+                        if (prompt.dataCollectionPermissions.isNotEmpty()) {
+                            Text("Quyền thu thập dữ liệu:")
+                            prompt.dataCollectionPermissions.forEach {
+                                Text("• $it")
+                            }
+                            Text(
+                                "Quyền thu thập dữ liệu sẽ luôn bị từ chối.",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            extensionManager.resolvePrompt(true)
+                        },
+                    ) {
+                        Text("Cho phép")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            extensionManager.resolvePrompt(false)
+                        },
+                    ) {
+                        Text("Từ chối")
+                    }
+                },
+            )
+        }
     }
 
     Column(
