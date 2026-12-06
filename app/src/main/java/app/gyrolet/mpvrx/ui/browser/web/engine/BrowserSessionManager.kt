@@ -178,6 +178,8 @@ class BrowserSessionManager(
     }
 
     @MainThread
+    fun getTabIds(): List<String> = sessions.keys.toList()
+
     fun getSession(tabId: String): GeckoSession? {
         checkMainThread()
         return sessions[tabId]

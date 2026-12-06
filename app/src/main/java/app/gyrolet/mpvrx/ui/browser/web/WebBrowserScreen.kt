@@ -3,6 +3,12 @@
  */
 package app.gyrolet.mpvrx.ui.browser.web
 
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.key
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -33,6 +39,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,25 +101,31 @@ private fun WebBrowserContent() {
         if (isTopScreen) extensionManager.refresh()
     }
 
-    val (session, tabState) = remember(sessionManager) {
-        val existingSession = sessionManager.getSession(DEFAULT_TAB_ID)
+    var tabIds by remember(sessionManager) {
+        mutableStateOf(sessionManager.getTabIds().ifEmpty {
+            listOf(DEFAULT_TAB_ID)
+        })
+    }
 
-        val session = existingSession
+    var selectedTabId by remember(sessionManager) {
+        mutableStateOf(tabIds.first())
+    }
+
+    val session = remember(sessionManager, selectedTabId) {
+        sessionManager.getSession(selectedTabId)
             ?: sessionManager.createSession(
-                tabId = DEFAULT_TAB_ID,
+                tabId = selectedTabId,
                 privateMode = false,
                 javaScriptEnabled = preferences.javaScriptEnabled.get(),
                 desktopMode = preferences.desktopMode.get(),
                 blockPopups = preferences.blockPopups.get(),
             )
+    }
 
-        val tabState = requireNotNull(
-            sessionManager.getTabState(DEFAULT_TAB_ID),
-        ) {
-            "BrowserTabState was not created for the browser session."
-        }
-
-        session to tabState
+    val tabState = requireNotNull(
+        sessionManager.getTabState(selectedTabId),
+    ) {
+        "BrowserTabState was not created for the selected tab."
     }
 
     val context = LocalContext.current
@@ -177,7 +190,7 @@ private fun WebBrowserContent() {
     }
 
     val websitePermissionPrompt = tabState.permissionController.activePrompt
-    var address by remember(session) {
+    var address by remember(selectedTabId) {
         mutableStateOf(tabState.url)
     }
 
@@ -193,8 +206,35 @@ private fun WebBrowserContent() {
         }
     }
 
-    LaunchedEffect(tabState.url) {
+    LaunchedEffect(selectedTabId, tabState.url) {
         address = tabState.url
+    }
+
+    fun createNewTab() {
+        val newId = "web-browser-${java.util.UUID.randomUUID()}"
+        tabIds = tabIds + newId
+        selectedTabId = newId
+        address = ""
+    }
+
+    fun closeTab(tabId: String) {
+        val index = tabIds.indexOf(tabId)
+        if (index < 0) return
+
+        sessionManager.closeSession(tabId)
+        val remaining = tabIds.filterNot { it == tabId }
+
+        if (remaining.isEmpty()) {
+            val newId = "web-browser-${java.util.UUID.randomUUID()}"
+            tabIds = listOf(newId)
+            selectedTabId = newId
+        } else {
+            tabIds = remaining
+            if (selectedTabId == tabId) {
+                selectedTabId = remaining.getOrNull(index - 1)
+                    ?: remaining.first()
+            }
+        }
     }
 
     fun navigateToAddress() {
@@ -213,13 +253,17 @@ private fun WebBrowserContent() {
         }
     }
 
-    DisposableEffect(session, isTopScreen) {
-        sessionManager.setTabActive(DEFAULT_TAB_ID, isTopScreen)
-        sessionManager.setTabFocused(DEFAULT_TAB_ID, isTopScreen)
+    LifecycleResumeEffect(session, selectedTabId, isTopScreen) {
+        if (isTopScreen) {
+            sessionManager.setTabActive(selectedTabId, true)
+            sessionManager.setTabFocused(selectedTabId, true)
+        }
 
-        onDispose {
-            sessionManager.setTabFocused(DEFAULT_TAB_ID, false)
-            sessionManager.setTabActive(DEFAULT_TAB_ID, false)
+        onPauseOrDispose {
+            if (isTopScreen) {
+                sessionManager.setTabFocused(selectedTabId, false)
+                sessionManager.setTabActive(selectedTabId, false)
+            }
         }
     }
 
@@ -410,6 +454,61 @@ private fun WebBrowserContent() {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            tabIds.toList().forEach { id ->
+                val state = sessionManager.getTabState(id)
+                val label = state?.title
+                    ?.takeIf { it.isNotBlank() }
+                    ?: state?.url
+                        ?.takeIf { it.isNotBlank() }
+                    ?: "Tab ${tabIds.indexOf(id) + 1}"
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.background(
+                        if (id == selectedTabId) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        RoundedCornerShape(20.dp),
+                    ),
+                ) {
+                    TextButton(
+                        onClick = {
+                            selectedTabId = id
+                        },
+                    ) {
+                        Text(
+                            text = label,
+                            maxLines = 1,
+                        )
+                    }
+
+                    TextButton(
+                        onClick = {
+                            closeTab(id)
+                        },
+                    ) {
+                        Text("×")
+                    }
+                }
+            }
+
+            TextButton(
+                onClick = { createNewTab() },
+            ) {
+                Text("+")
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -595,17 +694,19 @@ private fun WebBrowserContent() {
             }
         }
 
-        AndroidView(
-            factory = { context ->
-                createGeckoView(context, session)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            onRelease = { view ->
-                view.releaseSession()
-            },
-        )
+        key(selectedTabId) {
+            AndroidView(
+                factory = { context ->
+                    createGeckoView(context, session)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                onRelease = { view ->
+                    view.releaseSession()
+                },
+            )
+        }
     }
 }
 
