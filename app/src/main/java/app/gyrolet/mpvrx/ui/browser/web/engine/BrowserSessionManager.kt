@@ -180,6 +180,36 @@ class BrowserSessionManager(
     @MainThread
     fun getTabIds(): List<String> = sessions.keys.toList()
 
+    @MainThread
+    fun setJavaScriptEnabled(enabled: Boolean) {
+        checkMainThread()
+        sessions.values.forEach { session ->
+            session.settings.setAllowJavascript(enabled)
+        }
+    }
+
+    @MainThread
+    fun setDesktopMode(enabled: Boolean) {
+        checkMainThread()
+
+        val userAgentMode = if (enabled) {
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        }
+
+        val viewportMode = if (enabled) {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+
+        sessions.values.forEach { session ->
+            session.settings.setUserAgentMode(userAgentMode)
+            session.settings.setViewportMode(viewportMode)
+        }
+    }
+
     fun getSession(tabId: String): GeckoSession? {
         checkMainThread()
         return sessions[tabId]

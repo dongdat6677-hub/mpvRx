@@ -206,6 +206,20 @@ private fun WebBrowserContent() {
         }
     }
 
+    LaunchedEffect(sessionManager) {
+        sessionManager.setJavaScriptEnabled(preferences.javaScriptEnabled.get())
+        preferences.javaScriptEnabled.changes().collect { enabled ->
+            sessionManager.setJavaScriptEnabled(enabled)
+        }
+    }
+
+    LaunchedEffect(sessionManager) {
+        sessionManager.setDesktopMode(preferences.desktopMode.get())
+        preferences.desktopMode.changes().collect { enabled ->
+            sessionManager.setDesktopMode(enabled)
+        }
+    }
+
     LaunchedEffect(selectedTabId, tabState.url) {
         address = tabState.url
     }
@@ -238,7 +252,10 @@ private fun WebBrowserContent() {
     }
 
     fun navigateToAddress() {
-        val target = resolveBrowserAddress(address)
+        val target = resolveBrowserAddress(
+            address,
+            preferences.searchEngineUrl.get(),
+        )
         if (target.isNotEmpty()) {
             tabState.loadUrl(target)
             focusManager.clearFocus()
@@ -710,7 +727,10 @@ private fun WebBrowserContent() {
     }
 }
 
-private fun resolveBrowserAddress(input: String): String {
+private fun resolveBrowserAddress(
+    input: String,
+    searchEngineUrl: String,
+): String {
     val value = input.trim()
     if (value.isEmpty()) return ""
 
@@ -736,7 +756,17 @@ private fun resolveBrowserAddress(input: String): String {
         }
     }
 
-    return "https://www.google.com/search?q=${Uri.encode(value)}"
+    val encodedQuery = Uri.encode(value)
+    val template = searchEngineUrl.trim()
+
+    return if (
+        template.startsWith("https://", ignoreCase = true) &&
+        template.contains("{query}")
+    ) {
+        template.replace("{query}", encodedQuery)
+    } else {
+        "https://www.google.com/search?q=$encodedQuery"
+    }
 }
 
 private fun createGeckoView(

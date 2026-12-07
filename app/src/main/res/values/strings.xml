@@ -3269,4 +3269,20 @@
   <string name="floating_lyrics_turn_off">Turn off floating lyrics</string>
   <string name="floating_lyrics_never">Never</string>
   <string name="toast_media_file_missing">This file no longer exists; the list will refresh.</string>
+
+  <string name="web_browser_settings_title">Web Browser Settings</string>
+  <string name="web_browser_general">General</string>
+  <string name="web_browser_privacy">Privacy &amp; Security</string>
+  <string name="web_browser_website">Website</string>
+  <string name="web_browser_homepage_title">Homepage</string>
+  <string name="web_browser_search_engine_title">Default Search Engine URL</string>
+  <string name="web_browser_search_engine_summary">Customize the search URL. Use {query} as the search term placeholder.</string>
+
+  <string name="web_browser_block_popups_title">Block Popups</string>
+  <string name="web_browser_block_popups_summary">Prevent websites from opening unwanted popup windows</string>
+  <string name="web_browser_javascript_title">JavaScript</string>
+  <string name="web_browser_javascript_summary">Allow websites to run JavaScript</string>
+  <string name="web_browser_desktop_title">Desktop Mode</string>
+  <string name="web_browser_desktop_summary">Request desktop versions of websites</string>
+
 </resources>

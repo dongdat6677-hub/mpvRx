@@ -24,6 +24,11 @@ class WebBrowserPreferences(
     "https://www.google.com/",
   )
 
+  val searchEngineUrl = preferenceStore.getString(
+    "web_browser_search_engine_url",
+    "https://www.google.com/search?q={query}",
+  )
+
   val javaScriptEnabled = preferenceStore.getBoolean(
     "web_browser_javascript_enabled",
     true,

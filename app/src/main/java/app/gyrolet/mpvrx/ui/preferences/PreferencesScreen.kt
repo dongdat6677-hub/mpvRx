@@ -423,6 +423,12 @@ object PreferencesScreen : ScrollableSettingsScreen {
         iconContainerColor = colorScheme.secondaryContainer,
         items =
           listOfNotNull(
+            SettingsDestination(
+              title = stringResource(R.string.web_browser_settings_title),
+              summary = stringResource(R.string.web_browser_general),
+              icon = Icons.RoundedFilled.Language,
+              screen = WebBrowserPreferencesScreen,
+            ),
             if (app.gyrolet.mpvrx.BuildConfig.ENABLE_YTDLP || !app.gyrolet.mpvrx.BuildConfig.IS_PLAY_STORE_BUILD) {
               SettingsDestination(
                 title = stringResource(R.string.ui_network),
