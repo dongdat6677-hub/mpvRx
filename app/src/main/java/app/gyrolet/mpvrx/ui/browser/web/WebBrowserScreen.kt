@@ -108,7 +108,13 @@ private fun WebBrowserContent() {
     }
 
     var selectedTabId by remember(sessionManager) {
-        mutableStateOf(tabIds.first())
+        mutableStateOf(
+            sessionManager.getSelectedTabId(tabIds.first()),
+        )
+    }
+
+    LaunchedEffect(sessionManager, selectedTabId) {
+        sessionManager.setSelectedTabId(selectedTabId)
     }
 
     val session = remember(sessionManager, selectedTabId) {
@@ -194,8 +200,10 @@ private fun WebBrowserContent() {
         mutableStateOf(tabState.url)
     }
 
-    LaunchedEffect(session) {
-        if (tabState.url.isBlank()) {
+    LaunchedEffect(session, selectedTabId) {
+        if (!sessionManager.hasSavedSessionState(selectedTabId) &&
+            tabState.url.isBlank()
+        ) {
             tabState.loadUrl(preferences.homePage.get())
         }
     }

@@ -110,6 +110,16 @@ class AndroidPreferenceStore(
 
   override fun getAll(): Map<String, *> = sharedPreferences.all ?: emptyMap<String, Any>()
 
+  /**
+   * Synchronously persists the Web Browser session state.
+   */
+  fun persistWebBrowserSessionState(value: String): Boolean {
+    return sharedPreferences.edit()
+      .putString("web_browser_session_state", value)
+      .commit()
+  }
+
+
   // What each preference reads its key as, so restoring a backup can reject values of the wrong
   // kind or unreadable structured text instead of storing them for some screen to trip over.
   private class Declaration(

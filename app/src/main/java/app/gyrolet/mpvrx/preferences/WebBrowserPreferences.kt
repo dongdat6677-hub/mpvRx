@@ -43,4 +43,9 @@ class WebBrowserPreferences(
     "web_browser_desktop_mode",
     false,
   )
+
+  val sessionState = preferenceStore.getString(
+    "web_browser_session_state",
+    "",
+  )
 }

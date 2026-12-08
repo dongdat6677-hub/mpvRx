@@ -14,6 +14,9 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.WebExtension
+import app.gyrolet.mpvrx.preferences.preference.AndroidPreferenceStore
+import app.gyrolet.mpvrx.preferences.WebBrowserPreferences
+import org.json.JSONArray
 
 /**
  * Owns GeckoSessions and their states belonging to browser tabs.
@@ -23,9 +26,121 @@ import org.mozilla.geckoview.WebExtension
  */
 class BrowserSessionManager(
     private val runtimeManager: GeckoRuntimeManager,
+    private val preferences: WebBrowserPreferences,
+    private val preferenceStore: AndroidPreferenceStore,
 ) {
     private val sessions = LinkedHashMap<String, GeckoSession>()
     private val tabStates = LinkedHashMap<String, BrowserTabState>()
+    private val savedStates = LinkedHashMap<String, String>()
+    private val knownTabIds = LinkedHashSet<String>()
+
+    private var selectedTabId: String? = null
+
+    init {
+        restoreSavedTabs()
+    }
+
+    private fun restoreSavedTabs() {
+        val raw = preferences.sessionState.get()
+        if (raw.isBlank()) return
+
+        try {
+            val json = JSONObject(raw)
+            selectedTabId = json.optString("selected").takeIf {
+                it.isNotBlank() && it != "null"
+            }
+
+            val tabs = json.optJSONArray("tabs") ?: JSONArray()
+            for (i in 0 until tabs.length()) {
+                val item = tabs.optJSONObject(i) ?: continue
+                val id = item.optString("id")
+                val state = item.optString("state")
+
+                if (id.isBlank() || id == "null" || id != id.trim()) {
+                    continue
+                }
+
+                knownTabIds.add(id)
+                if (state.isNotBlank() && state != "null") {
+                    savedStates[id] = state
+                }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Unable to restore browser tabs.", error)
+            savedStates.clear()
+            knownTabIds.clear()
+            selectedTabId = null
+        }
+    }
+
+    private fun persistTabs() {
+        try {
+            val json = JSONObject()
+            val tabs = JSONArray()
+
+            val allTabIds = LinkedHashSet<String>().apply {
+                addAll(knownTabIds)
+                addAll(savedStates.keys)
+                addAll(sessions.keys)
+            }
+
+            allTabIds.forEach { id ->
+                tabs.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("state", savedStates[id].orEmpty()),
+                )
+            }
+
+            if (selectedTabId !in allTabIds) {
+                selectedTabId = allTabIds.firstOrNull()
+            }
+
+            json.put("selected", selectedTabId)
+            json.put("tabs", tabs)
+
+            if (!preferenceStore.persistWebBrowserSessionState(json.toString())) {
+                Log.e(TAG, "Unable to synchronously persist browser tabs.")
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Unable to persist browser tabs.", error)
+        }
+    }
+
+    @MainThread
+    fun getSelectedTabId(defaultId: String): String {
+        checkMainThread()
+        return selectedTabId
+            ?.takeIf {
+                it in knownTabIds || it in savedStates || it in sessions
+            }
+            ?: defaultId
+    }
+
+    @MainThread
+    fun setSelectedTabId(tabId: String) {
+        checkMainThread()
+        knownTabIds.add(tabId)
+        selectedTabId = tabId
+        persistTabs()
+    }
+
+    private fun saveSessionState(
+        tabId: String,
+        state: GeckoSession.SessionState,
+    ) {
+        checkMainThread()
+
+        // Ignore callbacks for tabs explicitly removed by the user.
+        if (tabId !in knownTabIds) return
+
+        val serializedState = state.toString()
+        if (serializedState.isBlank()) return
+        if (savedStates[tabId] == serializedState) return
+
+        savedStates[tabId] = serializedState
+        persistTabs()
+    }
 
     private var streamDetector: WebExtension? = null
     private var streamDetectorInstallStarted = false
@@ -127,13 +242,46 @@ class BrowserSessionManager(
             .build()
 
         return GeckoSession(settings).also { session ->
+            knownTabIds.add(tabId)
+            persistTabs()
+
             val runtime = runtimeManager.getOrCreate()
             session.open(runtime)
             sessions[tabId] = session
+
             tabStates[tabId] = BrowserTabState(
                 session = session,
                 blockPopups = blockPopups,
+                onSessionStateChanged = { state ->
+                    saveSessionState(tabId, state)
+                },
             )
+
+            val savedState = savedStates[tabId]
+            if (!savedState.isNullOrBlank()) {
+                try {
+                    val restored =
+                        GeckoSession.SessionState.fromString(savedState)
+
+                    if (restored != null) {
+                        session.restoreState(restored)
+                        Log.i(TAG, "Restored browser tab: $tabId")
+                    } else {
+                        Log.w(TAG, "Invalid saved state for tab: $tabId")
+                        savedStates.remove(tabId)
+                        persistTabs()
+                    }
+                } catch (error: Exception) {
+                    Log.e(TAG, "Unable to restore tab: $tabId", error)
+                    savedStates.remove(tabId)
+                    persistTabs()
+                }
+            }
+
+            if (tabId !in savedStates) {
+                persistTabs()
+            }
+
             ensureStreamDetector(runtime)
         }
     }
@@ -178,7 +326,10 @@ class BrowserSessionManager(
     }
 
     @MainThread
-    fun getTabIds(): List<String> = sessions.keys.toList()
+    fun getTabIds(): List<String> {
+        checkMainThread()
+        return (knownTabIds + savedStates.keys + sessions.keys).distinct()
+    }
 
     @MainThread
     fun setJavaScriptEnabled(enabled: Boolean) {
@@ -216,6 +367,11 @@ class BrowserSessionManager(
     }
 
     @MainThread
+    fun hasSavedSessionState(tabId: String): Boolean {
+        checkMainThread()
+        return savedStates.containsKey(tabId)
+    }
+
     fun getTabState(tabId: String): BrowserTabState? {
         checkMainThread()
         return tabStates[tabId]
@@ -224,7 +380,15 @@ class BrowserSessionManager(
     @MainThread
     fun setTabActive(tabId: String, active: Boolean) {
         checkMainThread()
-        sessions[tabId]?.setActive(active)
+        sessions[tabId]?.let { session ->
+            session.setActive(active)
+
+            // Explicitly request a final session-state update when the tab
+            // becomes inactive. The delegate persists the resulting state.
+            if (!active) {
+                session.flushSessionState()
+            }
+        }
     }
 
     @MainThread
@@ -239,11 +403,19 @@ class BrowserSessionManager(
 
         tabStates.remove(tabId)?.cancelPendingPermissions()
 
+        // Remove the tab from persistence before closing its session.
+        knownTabIds.remove(tabId)
+        savedStates.remove(tabId)
+
         sessions.remove(tabId)?.let { session ->
             if (session.isOpen) {
                 session.close()
             }
         }
+        if (selectedTabId == tabId) {
+            selectedTabId = knownTabIds.firstOrNull()
+        }
+        persistTabs()
     }
 
     @MainThread
@@ -254,7 +426,16 @@ class BrowserSessionManager(
             state.cancelPendingPermissions()
         }
 
-        sessions.values.toList().forEach { session ->
+        val activeSessions = sessions.values.toList()
+
+        // Request state updates for every session before closing any session.
+        activeSessions.forEach { session ->
+            if (session.isOpen) {
+                session.flushSessionState()
+            }
+        }
+
+        activeSessions.forEach { session ->
             if (session.isOpen) {
                 session.close()
             }
@@ -262,6 +443,7 @@ class BrowserSessionManager(
 
         sessions.clear()
         tabStates.clear()
+        persistTabs()
     }
 
     private fun checkMainThread() {

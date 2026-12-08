@@ -21,6 +21,8 @@ data class DetectedMediaStream(
 class BrowserTabState(
     private val session: GeckoSession,
     private var blockPopups: Boolean,
+    private val onSessionStateChanged:
+        (GeckoSession.SessionState) -> Unit = {},
 ) {
     val permissionController = BrowserPermissionController()
     private var currentPermissionOrigin = ""
@@ -146,6 +148,13 @@ class BrowserTabState(
                 ) {
                     isLoading = false
                     progress = if (success) 100 else progress
+                }
+
+                override fun onSessionStateChange(
+                    session: GeckoSession,
+                    sessionState: GeckoSession.SessionState,
+                ) {
+                    onSessionStateChanged(sessionState)
                 }
             },
         )
