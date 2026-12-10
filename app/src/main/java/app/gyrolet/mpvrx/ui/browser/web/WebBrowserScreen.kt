@@ -3,11 +3,19 @@
  */
 package app.gyrolet.mpvrx.ui.browser.web
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+
 
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.key
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.widthIn
 
 import android.Manifest
@@ -16,9 +24,14 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,7 +45,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -64,6 +77,7 @@ import app.gyrolet.mpvrx.presentation.components.LiquidGlassSurface
 import app.gyrolet.mpvrx.presentation.components.captureLiquidGlassBackdrop
 import app.gyrolet.mpvrx.presentation.components.rememberLiquidGlassBackdrop
 import app.gyrolet.mpvrx.presentation.components.AppTextField
+import app.gyrolet.mpvrx.ui.browser.web.components.BrowserEdgeHandle
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserSessionManager
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserExtensionManager
 import app.gyrolet.mpvrx.ui.browser.web.engine.ExtensionPromptKind
@@ -98,6 +112,28 @@ private fun WebBrowserContent() {
     val extensionPrompt = extensionManager.pendingPrompt
     val preferences = koinInject<WebBrowserPreferences>()
     var showExtensionDialog by remember { mutableStateOf(false) }
+
+    var edgePanelVisible by remember { mutableStateOf(false) }
+    var edgeSide by remember {
+        mutableStateOf(preferences.edgeSide.get().let {
+            if (it == "left") "left" else "right"
+        })
+    }
+    var edgePosition by remember {
+        mutableStateOf(preferences.edgePosition.get().coerceIn(0.08f, 0.92f))
+    }
+
+    fun moveEdgeHandle(delta: Float, availableHeight: Float) {
+        if (availableHeight <= 0f) return
+        edgePosition = (edgePosition + delta / availableHeight)
+            .coerceIn(0.08f, 0.92f)
+        preferences.edgePosition.set(edgePosition)
+    }
+
+    fun switchEdgeSide() {
+        edgeSide = if (edgeSide == "left") "right" else "left"
+        preferences.edgeSide.set(edgeSide)
+    }
 
     val backStack = LocalBackStack.current
     val focusManager = LocalFocusManager.current
@@ -244,6 +280,7 @@ private fun WebBrowserContent() {
         tabIds = tabIds + newId
         selectedTabId = newId
         address = ""
+        edgePanelVisible = false
     }
 
     fun closeTab(tabId: String) {
@@ -264,6 +301,7 @@ private fun WebBrowserContent() {
                     ?: remaining.first()
             }
         }
+        edgePanelVisible = false
     }
 
     fun navigateToAddress() {
@@ -274,11 +312,14 @@ private fun WebBrowserContent() {
         if (target.isNotEmpty()) {
             tabState.loadUrl(target)
             focusManager.clearFocus()
+            edgePanelVisible = false
         }
     }
 
     NavigationBackHandler(enabled = isTopScreen) {
-        if (tabState.canGoBack) {
+        if (edgePanelVisible) {
+            edgePanelVisible = false
+        } else if (tabState.canGoBack) {
             tabState.goBack()
         } else {
             backStack.popSafely()
@@ -345,76 +386,111 @@ private fun WebBrowserContent() {
     }
 
     if (isTopScreen && showExtensionDialog) {
-        AlertDialog(
+        androidx.compose.ui.window.Dialog(
             onDismissRequest = {
                 if (!extensionState.busy) showExtensionDialog = false
             },
-            title = {
-                Text("uBlock Origin")
-            },
-            text = {
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+            ),
+        ) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(26.dp),
+                cornerRadius = 26.dp,
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 420.dp),
+                glassColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.24f),
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                backdrop = browserGlassBackdrop,
+            ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Text(
-                        when {
-                            extensionState.busy -> "Đang xử lý..."
-                            extensionState.installed && extensionState.enabled ->
-                                "Đã cài đặt và đang bật."
-                            extensionState.installed ->
-                                "Đã cài đặt nhưng đang tắt."
-                            else -> "Chưa cài đặt."
-                        }
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            "uBlock Origin",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            when {
+                                extensionState.busy -> "Đang xử lý..."
+                                extensionState.installed && extensionState.enabled ->
+                                    "Đã cài đặt và đang bật."
+                                extensionState.installed ->
+                                    "Đã cài đặt nhưng đang tắt."
+                                else -> "Chưa cài đặt."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
                     extensionState.error?.let { error ->
                         Text(
                             error,
                             color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                }
-            },
-            confirmButton = {
-                Row {
-                    if (extensionState.installed) {
+
+                    if (extensionState.busy) {
+                        Text(
+                            "Vui lòng chờ quá trình hoàn tất.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         TextButton(
+                            onClick = { showExtensionDialog = false },
                             enabled = !extensionState.busy,
-                            onClick = {
-                                extensionManager.setEnabled(!extensionState.enabled)
-                            },
                         ) {
-                            Text(if (extensionState.enabled) "Tắt" else "Bật")
+                            Text("Đóng")
                         }
 
-                        TextButton(
-                            enabled = !extensionState.busy,
-                            onClick = { extensionManager.uninstall() },
-                        ) {
-                            Text("Gỡ")
-                        }
-                    } else {
-                        TextButton(
-                            enabled = !extensionState.busy,
-                            onClick = {
-                                extensionManager.install(
-                                    "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
-                                )
-                            },
-                        ) {
-                            Text("Cài đặt")
+                        if (extensionState.installed) {
+                            TextButton(
+                                enabled = !extensionState.busy,
+                                onClick = { extensionManager.uninstall() },
+                            ) {
+                                Text("Gỡ")
+                            }
+
+                            TextButton(
+                                enabled = !extensionState.busy,
+                                onClick = {
+                                    extensionManager.setEnabled(!extensionState.enabled)
+                                },
+                            ) {
+                                Text(if (extensionState.enabled) "Tắt" else "Bật")
+                            }
+                        } else {
+                            TextButton(
+                                enabled = !extensionState.busy,
+                                onClick = {
+                                    extensionManager.install(
+                                        "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+                                    )
+                                },
+                            ) {
+                                Text("Cài đặt")
+                            }
                         }
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showExtensionDialog = false },
-                    enabled = !extensionState.busy,
-                ) {
-                    Text("Đóng")
-                }
-            },
-        )
+            }
+        }
     }
 
     if (isTopScreen) {
@@ -485,275 +561,16 @@ private fun WebBrowserContent() {
     val browserGlassBackdrop = rememberLiquidGlassBackdrop()
         .takeIf { liquidGlassEnabled }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
     ) {
-        LiquidGlassSurface(
-            shape = RoundedCornerShape(28.dp),
-            cornerRadius = 28.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            glassColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.30f),
-            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-            backdrop = browserGlassBackdrop,
+        Box(
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    tabIds.toList().forEach { id ->
-                        val state = sessionManager.getTabState(id)
-                        val label = state?.title
-                            ?.takeIf { it.isNotBlank() }
-                            ?: state?.url
-                                ?.takeIf { it.isNotBlank() }
-                            ?: "Tab ${tabIds.indexOf(id) + 1}"
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.background(
-                                if (id == selectedTabId) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                RoundedCornerShape(20.dp),
-                            ),
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    selectedTabId = id
-                                },
-                            ) {
-                                Text(
-                                    text = label,
-                                    maxLines = 1,
-                                )
-                            }
-
-                            TextButton(
-                                onClick = {
-                                    closeTab(id)
-                                },
-                            ) {
-                                Text("×")
-                            }
-                        }
-                    }
-
-                    TextButton(
-                        onClick = { createNewTab() },
-                    ) {
-                        Text("+")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    IconButton(
-                        onClick = {
-                            tabState.loadUrl(preferences.homePage.get())
-                            focusManager.clearFocus()
-                        },
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.RoundedFilled.Home,
-                            contentDescription = "Home",
-                        )
-                    }
-
-                    AppTextField(
-                        value = address,
-                        onValueChange = { address = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = {
-                            androidx.compose.material3.Text("Search or enter address")
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.RoundedFilled.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                        trailingIcon = {
-                            if (address.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { address = "" },
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.RoundedFilled.Close,
-                                        contentDescription = "Clear address",
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Go,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onGo = { navigateToAddress() },
-                        ),
-                        shape = RoundedCornerShape(24.dp),
-                    )
-
-                    IconButton(
-                        onClick = {
-                            if (tabState.isLoading) {
-                                tabState.stop()
-                            } else if (tabState.url.isNotBlank()) {
-                                tabState.reload()
-                            } else {
-                                tabState.loadUrl(preferences.homePage.get())
-                            }
-                        },
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (tabState.isLoading) {
-                                Icons.RoundedFilled.Close
-                            } else {
-                                Icons.RoundedFilled.Refresh
-                            },
-                            contentDescription = if (tabState.isLoading) {
-                                "Stop loading"
-                            } else {
-                                "Reload"
-                            },
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(
-                        onClick = { tabState.goBack() },
-                        enabled = tabState.canGoBack,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.RoundedFilled.ArrowBack,
-                            contentDescription = "Back",
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { tabState.goForward() },
-                        enabled = tabState.canGoForward,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.RoundedFilled.ArrowForward,
-                            contentDescription = "Forward",
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    TextButton(
-                        onClick = {
-                            showExtensionDialog = true
-                            extensionManager.refresh()
-                        },
-                        enabled = !extensionState.busy,
-                    ) {
-                        Text(
-                            if (extensionState.installed) {
-                                "uBlock ${if (extensionState.enabled) "ON" else "OFF"}"
-                            } else {
-                                "uBlock"
-                            }
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                ) {
-                    if (tabState.isLoading) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(
-                                    tabState.progress.coerceIn(0, 100) / 100f,
-                                )
-                                .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.primary),
-                        )
-                    }
-                }
-
-                if (tabState.detectedStreams.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "Luồng media (${tabState.detectedStreams.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-
-                        tabState.detectedStreams.take(3).forEach { stream ->
-                            Text(
-                                text = "${stream.type} · ${
-                                    stream.pageTitle.ifBlank { stream.url }
-                                }",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        MediaUtils.playFile(
-                                            source = stream.url,
-                                            context = context,
-                                            launchSource = "web_browser",
-                                            title = stream.pageTitle.ifBlank { stream.url },
-                                            headers = mapOf("Referer" to stream.pageUrl),
-                                        )
-                                    }
-                                    .padding(vertical = 6.dp),
-                                maxLines = 1,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
-
-            }
-        }
-
         key(selectedTabId) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                    .fillMaxSize()
                     .captureLiquidGlassBackdrop(browserGlassBackdrop),
             ) {
                 AndroidView(
@@ -767,6 +584,603 @@ private fun WebBrowserContent() {
                 )
             }
         }
+
+        if (edgePanelVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable {
+                        edgePanelVisible = false
+                    },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = edgePanelVisible,
+            enter = slideInHorizontally { width ->
+                if (edgeSide == "left") -width else width
+            } + fadeIn(),
+            exit = slideOutHorizontally { width ->
+                if (edgeSide == "left") -width else width
+            } + fadeOut(),
+            modifier = Modifier
+                .align(
+                    if (edgeSide == "left") {
+                        Alignment.CenterStart
+                    } else {
+                        Alignment.CenterEnd
+                    }
+                )
+                .fillMaxHeight()
+                .fillMaxWidth(0.82f),
+        ) {
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(26.dp),
+                cornerRadius = 26.dp,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                glassColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.22f),
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                backdrop = browserGlassBackdrop,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .pointerInput(edgeSide) {
+                                var dragDistance = 0f
+
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { change, amount ->
+                                        dragDistance += amount
+                                        change.consume()
+                                    },
+                                    onDragEnd = {
+                                        val outward = if (edgeSide == "left") {
+                                            dragDistance < -60f
+                                        } else {
+                                            dragDistance > 60f
+                                        }
+
+                                        if (outward) edgePanelVisible = false
+                                        dragDistance = 0f
+                                    },
+                                    onDragCancel = {
+                                        dragDistance = 0f
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                ),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        tabIds.toList().forEach { id ->
+                            val state = sessionManager.getTabState(id)
+                            val label = state?.title
+                                ?.takeIf { it.isNotBlank() }
+                                ?: state?.url
+                                    ?.takeIf { it.isNotBlank() }
+                                ?: "Tab ${tabIds.indexOf(id) + 1}"
+
+                            val selected = id == selectedTabId
+                            val chipShape = RoundedCornerShape(20.dp)
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(chipShape)
+                                    .background(
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.secondaryContainer.copy(
+                                                alpha = 0.72f,
+                                            )
+                                        } else {
+                                            MaterialTheme.colorScheme.surface.copy(
+                                                alpha = 0.16f,
+                                            )
+                                        },
+                                        chipShape,
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary.copy(
+                                                alpha = 0.42f,
+                                            )
+                                        } else {
+                                            MaterialTheme.colorScheme.outline.copy(
+                                                alpha = 0.18f,
+                                            )
+                                        },
+                                        shape = chipShape,
+                                    ),
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        selectedTabId = id
+                                        edgePanelVisible = false
+                                    },
+                                ) {
+                                    Text(
+                                        text = label,
+                                        maxLines = 1,
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        closeTab(id)
+                                    },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                                            CircleShape,
+                                        )
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                            CircleShape,
+                                        ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.RoundedFilled.Close,
+                                        contentDescription = "Close tab",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { createNewTab() },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                                    CircleShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
+                                    CircleShape,
+                                ),
+                        ) {
+                            Text(
+                                "+",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { switchEdgeSide() },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                                    CircleShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
+                                    CircleShape,
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.RoundedFilled.Flip,
+                                contentDescription = "Switch panel edge",
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val addressControlShape = RoundedCornerShape(50)
+
+                        IconButton(
+                            onClick = {
+                                tabState.loadUrl(preferences.homePage.get())
+                                focusManager.clearFocus()
+                                edgePanelVisible = false
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                                    CircleShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
+                                    CircleShape,
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.RoundedFilled.Home,
+                                contentDescription = "Home",
+                            )
+                        }
+
+                        AppTextField(
+                            value = address,
+                            onValueChange = { address = it },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(addressControlShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.24f),
+                                    addressControlShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.24f),
+                                    addressControlShape,
+                                ),
+                            singleLine = true,
+                            placeholder = {
+                                androidx.compose.material3.Text("Search or enter address")
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.RoundedFilled.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            trailingIcon = {
+                                if (address.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { address = "" },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.RoundedFilled.Close,
+                                            contentDescription = "Clear address",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Go,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onGo = { navigateToAddress() },
+                            ),
+                            shape = RoundedCornerShape(24.dp),
+                        )
+
+                        IconButton(
+                            onClick = {
+                                if (tabState.isLoading) {
+                                    tabState.stop()
+                                } else if (tabState.url.isNotBlank()) {
+                                    tabState.reload()
+                                } else {
+                                    tabState.loadUrl(preferences.homePage.get())
+                                }
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                                    CircleShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
+                                    CircleShape,
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = if (tabState.isLoading) {
+                                    Icons.RoundedFilled.Close
+                                } else {
+                                    Icons.RoundedFilled.Refresh
+                                },
+                                contentDescription = if (tabState.isLoading) {
+                                    "Stop loading"
+                                } else {
+                                    "Reload"
+                                },
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IconButton(
+                            onClick = {
+                                tabState.goBack()
+                                edgePanelVisible = false
+                            },
+                            enabled = tabState.canGoBack,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(
+                                        alpha = if (tabState.canGoBack) 0.20f else 0.08f,
+                                    ),
+                                    CircleShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(
+                                        alpha = if (tabState.canGoBack) 0.20f else 0.08f,
+                                    ),
+                                    CircleShape,
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.RoundedFilled.ArrowBack,
+                                contentDescription = "Back",
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                tabState.goForward()
+                                edgePanelVisible = false
+                            },
+                            enabled = tabState.canGoForward,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(
+                                        alpha = if (tabState.canGoForward) 0.20f else 0.08f,
+                                    ),
+                                    CircleShape,
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(
+                                        alpha = if (tabState.canGoForward) 0.20f else 0.08f,
+                                    ),
+                                    CircleShape,
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.RoundedFilled.ArrowForward,
+                                contentDescription = "Forward",
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        val extensionActive =
+                            extensionState.installed && extensionState.enabled
+
+                        TextButton(
+                            onClick = {
+                                showExtensionDialog = true
+                                extensionManager.refresh()
+                            },
+                            enabled = !extensionState.busy,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                                    RoundedCornerShape(50),
+                                )
+                                .border(
+                                    1.dp,
+                                    if (extensionActive) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
+                                    },
+                                    RoundedCornerShape(50),
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                extensionState.busy ->
+                                                    MaterialTheme.colorScheme.tertiary
+                                                extensionActive ->
+                                                    MaterialTheme.colorScheme.primary
+                                                else ->
+                                                    MaterialTheme.colorScheme.outline
+                                            },
+                                        ),
+                                )
+
+                                Text(
+                                    when {
+                                        extensionState.busy -> "uBlock ..."
+                                        extensionState.installed && extensionState.enabled ->
+                                            "uBlock ON"
+                                        extensionState.installed -> "uBlock OFF"
+                                        else -> "uBlock"
+                                    },
+                                    color = if (extensionActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                            ),
+                    ) {
+                        if (tabState.isLoading) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(
+                                        tabState.progress.coerceIn(0, 100) / 100f,
+                                    )
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
+                    }
+
+                    if (tabState.detectedStreams.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Luồng media (${tabState.detectedStreams.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+
+                            tabState.detectedStreams.take(3).forEach { stream ->
+                                val streamTitle =
+                                    stream.pageTitle.ifBlank { stream.url }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
+                                            RoundedCornerShape(18.dp),
+                                        )
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                            RoundedCornerShape(18.dp),
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = stream.type.uppercase(),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+
+                                        TextButton(
+                                            onClick = {
+                                                MediaUtils.playFile(
+                                                    source = stream.url,
+                                                    context = context,
+                                                    launchSource = "web_browser",
+                                                    title = streamTitle,
+                                                    headers = mapOf("Referer" to stream.pageUrl),
+                                                )
+                                                edgePanelVisible = false
+                                            },
+                                        ) {
+                                            Text("Phát")
+                                        }
+                                    }
+
+                                    Text(
+                                        text = streamTitle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                    )
+
+                                    Text(
+                                        text = stream.url,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                }
+            }
+
+
+        }
+
+        BrowserEdgeHandle(
+            modifier = Modifier
+                .align(
+                    if (edgeSide == "left") {
+                        Alignment.CenterStart
+                    } else {
+                        Alignment.CenterEnd
+                    }
+                )
+                .offset(
+                    y = maxHeight * edgePosition - 44.dp
+                ),
+            onOpen = { edgePanelVisible = true },
+            onClose = { edgePanelVisible = false },
+            onMove = { delta ->
+                moveEdgeHandle(delta, constraints.maxHeight.toFloat())
+            },
+            isLeft = edgeSide == "left",
+        )
     }
 }
 
