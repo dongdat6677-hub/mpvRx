@@ -3,13 +3,16 @@
  */
 package app.gyrolet.mpvrx.ui.browser.web
 
+
+
+
+
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-
-
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.key
 import androidx.compose.foundation.horizontalScroll
@@ -17,7 +20,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.widthIn
-
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -42,7 +44,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.IconButton
@@ -95,7 +96,8 @@ import kotlinx.coroutines.flow.collect
 import org.koin.compose.koinInject
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
-
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.width
 @Serializable
 object WebBrowserScreen : Screen {
     @Composable
@@ -578,9 +580,6 @@ private fun WebBrowserContent() {
                         createGeckoView(context, session)
                     },
                     modifier = Modifier.fillMaxSize(),
-                    onRelease = { view ->
-                        view.releaseSession()
-                    },
                 )
             }
         }
@@ -1181,6 +1180,7 @@ private fun WebBrowserContent() {
             },
             isLeft = edgeSide == "left",
         )
+    }
     }
 }
 
