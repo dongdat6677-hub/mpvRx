@@ -44,6 +44,16 @@ class WebBrowserPreferences(
     false,
   )
 
+  val edgeSide = preferenceStore.getString(
+    "web_browser_edge_side",
+    "right",
+  )
+
+  val edgePosition = preferenceStore.getFloat(
+    "web_browser_edge_position",
+    0.5f,
+  )
+
   val sessionState = preferenceStore.getString(
     "web_browser_session_state",
     "",
