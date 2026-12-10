@@ -387,6 +387,11 @@ private fun WebBrowserContent() {
         }
     }
 
+    val appearancePreferences = koinInject<AppearancePreferences>()
+    val liquidGlassEnabled by appearancePreferences.liquidGlassEnabled.collectAsState()
+    val browserGlassBackdrop = rememberLiquidGlassBackdrop()
+        .takeIf { liquidGlassEnabled }
+
     if (isTopScreen && showExtensionDialog) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = {
@@ -558,14 +563,11 @@ private fun WebBrowserContent() {
         }
     }
 
-    val appearancePreferences = koinInject<AppearancePreferences>()
-    val liquidGlassEnabled by appearancePreferences.liquidGlassEnabled.collectAsState()
-    val browserGlassBackdrop = rememberLiquidGlassBackdrop()
-        .takeIf { liquidGlassEnabled }
-
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
     ) {
+        val browserMaxHeight = maxHeight
+        val browserMaxHeightPx = constraints.maxHeight.toFloat()
         Box(
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -1171,12 +1173,12 @@ private fun WebBrowserContent() {
                     }
                 )
                 .offset(
-                    y = maxHeight * edgePosition - 44.dp
+                    y = browserMaxHeight * edgePosition - 44.dp
                 ),
             onOpen = { edgePanelVisible = true },
             onClose = { edgePanelVisible = false },
             onMove = { delta ->
-                moveEdgeHandle(delta, constraints.maxHeight.toFloat())
+                moveEdgeHandle(delta, browserMaxHeightPx)
             },
             isLeft = edgeSide == "left",
         )
