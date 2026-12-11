@@ -22,6 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.widthIn
 import android.Manifest
 import android.content.Context
+import android.content.ContextWrapper
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
@@ -65,11 +67,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import app.gyrolet.mpvrx.preferences.WebBrowserPreferences
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
@@ -180,6 +185,29 @@ private fun WebBrowserContent() {
     }
 
     val context = LocalContext.current
+    val browserView = LocalView.current
+    val browserActivity = remember(browserView) { browserView.context.findActivity() }
+
+    DisposableEffect(browserActivity, browserView, isTopScreen) {
+        val window = browserActivity?.window
+        val controller = window?.let {
+            WindowInsetsControllerCompat(it, browserView)
+        }
+        val wasStatusBarVisible = browserView.rootWindowInsets?.let {
+            WindowInsetsCompat.toWindowInsetsCompat(it, browserView)
+                .isVisible(WindowInsetsCompat.Type.statusBars())
+        } ?: true
+
+        if (isTopScreen) {
+            controller?.hide(WindowInsetsCompat.Type.statusBars())
+        }
+
+        onDispose {
+            if (isTopScreen && wasStatusBarVisible) {
+                controller?.show(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+    }
 
     LaunchedEffect(tabState, context) {
         tabState.refreshMicrophonePermission(
@@ -575,7 +603,7 @@ private fun WebBrowserContent() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .captureLiquidGlassBackdrop(browserGlassBackdrop),
+                    .captureLiquidGlassBackdrop(browserGlassBackdrop, enabled = edgePanelVisible),
             ) {
                 AndroidView(
                     factory = { context ->
@@ -1235,6 +1263,15 @@ private fun createGeckoView(
     return GeckoView(context).apply {
         setSession(session)
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
 }
 
 private const val DEFAULT_TAB_ID = "web-browser-default"
