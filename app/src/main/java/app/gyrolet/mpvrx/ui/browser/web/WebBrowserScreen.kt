@@ -977,30 +977,25 @@ private fun WebBrowserContent() {
                     ) {
                         IconButton(
                             onClick = {
-                                tabState.goBack()
                                 edgePanelVisible = false
+                                backStack.popSafely()
                             },
-                            enabled = tabState.canGoBack,
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    MaterialTheme.colorScheme.surface.copy(
-                                        alpha = if (tabState.canGoBack) 0.20f else 0.08f,
-                                    ),
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
                                     CircleShape,
                                 )
                                 .border(
                                     1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(
-                                        alpha = if (tabState.canGoBack) 0.20f else 0.08f,
-                                    ),
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
                                     CircleShape,
                                 ),
                         ) {
                             Icon(
-                                imageVector = Icons.RoundedFilled.ArrowBack,
-                                contentDescription = "Back",
+                                imageVector = Icons.RoundedFilled.Close,
+                                contentDescription = "Exit Web Browser",
                             )
                         }
 
