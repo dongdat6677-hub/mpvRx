@@ -199,10 +199,26 @@ private fun WebBrowserContent() {
         } ?: true
 
         if (isTopScreen) {
+            controller?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller?.hide(WindowInsetsCompat.Type.statusBars())
         }
 
+        val focusListener =
+            android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+                if (hasFocus && isTopScreen) {
+                    controller?.hide(WindowInsetsCompat.Type.statusBars())
+                }
+            }
+
+        browserView.viewTreeObserver
+            .addOnWindowFocusChangeListener(focusListener)
+
         onDispose {
+            if (browserView.viewTreeObserver.isAlive) {
+                browserView.viewTreeObserver
+                    .removeOnWindowFocusChangeListener(focusListener)
+            }
             if (isTopScreen && wasStatusBarVisible) {
                 controller?.show(WindowInsetsCompat.Type.statusBars())
             }
