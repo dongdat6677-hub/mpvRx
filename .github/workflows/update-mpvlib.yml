@@ -1,0 +1,127 @@
+name: Update mpvlib dependency
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: update-mpvlib
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout mpvRx
+        uses: actions/checkout@v7
+        with:
+          ref: master
+
+      - name: Check latest stable mpvlib release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          api="https://api.github.com/repos/dongdat6677-hub/mpvlibAndroid/releases/latest"
+          status="$(curl -sS -o release.json -w '%{http_code}' "$api")"
+
+          if [[ "$status" == "404" ]]; then
+            echo "No mpvlib release has been published yet."
+            exit 0
+          fi
+
+          if [[ "$status" != "200" ]]; then
+            echo "::error::GitHub API returned HTTP $status"
+            exit 1
+          fi
+
+          tag="$(jq -r '.tag_name // empty' release.json)"
+          draft="$(jq -r '.draft' release.json)"
+          prerelease="$(jq -r '.prerelease' release.json)"
+
+          if [[ "$draft" != "false" || "$prerelease" != "false" ]]; then
+            echo "::error::The selected release is not stable."
+            exit 1
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: $tag"
+            exit 1
+          fi
+
+          version="${tag#v}"
+          aar="mpvlib-${version}.aar"
+          checksum="${aar}.sha256"
+
+          aar_url="$(jq -r --arg name "$aar" '.assets[] | select(.name == $name) | .browser_download_url' release.json)"
+          checksum_url="$(jq -r --arg name "$checksum" '.assets[] | select(.name == $name) | .browser_download_url' release.json)"
+
+          if [[ -z "$aar_url" || -z "$checksum_url" ]]; then
+            echo "::error::Release is missing the AAR or SHA-256 asset."
+            exit 1
+          fi
+
+          mkdir -p mpvlib-check
+          curl -fL "$aar_url" -o "mpvlib-check/$aar"
+          curl -fL "$checksum_url" -o "mpvlib-check/$checksum"
+
+          cd mpvlib-check
+          sha256sum -c "$checksum"
+          cd ..
+
+          current="$(sed -nE 's/^mpvlib = "([^"]+)"$/\1/p' gradle/libs.versions.toml)"
+
+          if [[ -z "$current" ]]; then
+            echo "::error::Cannot read current mpvlib version."
+            exit 1
+          fi
+
+          newest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)"
+
+          if [[ "$newest" != "$version" ]]; then
+            echo "Latest release $version is older than current version $current. Skipping."
+            exit 0
+          fi
+
+          sed -i -E \
+            "s/^mpvlib = \"[^\"]+\"$/mpvlib = \"$version\"/" \
+            gradle/libs.versions.toml
+
+          sed -i \
+            's#https://github.com/Riteshp2001/mpvlibAndroid/releases/download#https://github.com/dongdat6677-hub/mpvlibAndroid/releases/download#' \
+            settings.gradle.kts
+
+          if git diff --quiet -- gradle/libs.versions.toml settings.gradle.kts; then
+            echo "mpvlib dependency is already up to date."
+            exit 0
+          fi
+
+          echo "MPVLIB_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Commit and push dependency update
+        if: env.MPVLIB_VERSION != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add gradle/libs.versions.toml settings.gradle.kts
+          git commit -m "Update mpvlib dependency to $MPVLIB_VERSION"
+          git push origin HEAD:master
+
+      - name: Trigger Standard ARM64-v8a build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-standard-arm64.yml --ref master
