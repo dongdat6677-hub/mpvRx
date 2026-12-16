@@ -43,6 +43,7 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.Screen
+import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.ui.editor.MpvHelpScreen
 import app.gyrolet.mpvrx.ui.editor.MpvScriptEditor
 import app.gyrolet.mpvrx.ui.icons.Icon
@@ -120,8 +121,7 @@ data class ConfigEditorScreen(
       }
     }
 
-    // Without unsaved changes, leaving is the navigation host's Back, which the gesture previews.
-    BackHandler(enabled = hasUnsavedChanges) { requestClose() }
+    BackHandler { requestClose() }
 
     LaunchedEffect(configText, hasUnsavedChanges) {
       if (hasUnsavedChanges) {
@@ -169,6 +169,8 @@ data class ConfigEditorScreen(
               }
             }
           }
+        }.onFailure { error ->
+          Log.w("ConfigEditorScreen", "Failed to load config file", error)
         }
       }
     }

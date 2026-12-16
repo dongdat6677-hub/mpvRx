@@ -14,6 +14,7 @@ import android.net.Uri
 import android.system.Os
 import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.network.AndroidCookieJar
+import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
 import app.gyrolet.mpvrx.preferences.SubtitlesPreferences
 import app.gyrolet.mpvrx.preferences.YtdlPreferences
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
@@ -86,7 +87,8 @@ object YtdlpManager {
               "^[^?#]+%.$extension$",
               "^[^?#]+%.$extension[?#]",
             )
-          }
+          } +
+        HttpUtils.directRadioHookExclusions
     ).joinToString("|")
 
   fun getYtdlDir(context: Context): File = File(context.filesDir, YTDL_DIR).apply { if (!exists()) mkdirs() }
@@ -108,7 +110,7 @@ object YtdlpManager {
       return false
     }
 
-    return !HttpUtils.isDirectMediaUrl(uri)
+    return !HttpUtils.isDirectMediaUrl(uri) && !HttpUtils.isDirectRadioUrl(uri)
   }
 
   fun isPotentialPlaylistUrl(source: String): Boolean {
@@ -499,7 +501,7 @@ object YtdlpManager {
     PlaybackSession.setOptionString("script-opts-append", "ytdl_hook-all_formats=yes")
     PlaybackSession.setOptionString("script-opts-append", "ytdl_hook-force_all_formats=yes")
     PlaybackSession.setOptionString("script-opts-append", "ytdl_hook-try_ytdl_first=yes")
-    // Skip yt-dlp for direct media/manifest URLs (.m3u8/.mpd/.mp4/.ts/...). Without this,
+    // Skip yt-dlp for direct media/manifest URLs and live radio mounts. Without this,
     // ytdl_hook intercepts every http(s) URL and routes it through yt-dlp's generic
     // extractor, which chokes on tokenized HLS/CDN links — so mpv never falls back to
     // ffmpeg's native HLS demuxer and playback fails (while MX Player/VLC play it fine).
@@ -572,11 +574,18 @@ object YtdlpManager {
     // Global User-Agent to avoid blocks at the network level
     PlaybackSession.setOptionString("user-agent", ua)
 
-    Log.d(TAG, "Setting ytdl-raw-options to: $rawOptions")
-    // Cookies are an authentication prerequisite, not a user-facing playback preference.
-    // Apply them even when mpv.conf owns the yt-dlp option group, so importing cookies.txt
-    // always works and YouTube playback does not depend on that ownership setting.
-    PlaybackSession.setIntegrationOptionString("ytdl-raw-options", rawOptions)
+    if (MpvConfigOverridePolicy.isOwnedByMpvConf("ytdl-raw-options")) {
+      // Replacing mpv.conf's list dropped the user's own entries, such as a format-sort
+      // resolution cap (#1166). Cookies and the JavaScript runtime are bridge prerequisites, not
+      // playback preferences: add only those entries. Appending needs the initialized core, so
+      // the refresh before each web load applies them on top of mpv.conf.
+      YtdlpOptionsBuilder.integrationRawOptions(settings).forEach { option ->
+        PlaybackSession.setIntegrationOptionString("ytdl-raw-options-append", option)
+      }
+    } else {
+      Log.d(TAG, "Setting ytdl-raw-options to: $rawOptions")
+      PlaybackSession.setOptionString("ytdl-raw-options", rawOptions)
+    }
     // mpv.conf is parsed during init and may replace script-opts. Refresh the bridge path
     // before web loads as well; mp.options observes script-opts changes on the live hook.
     applyMpvHookOptions(context)
@@ -836,7 +845,7 @@ object YtdlpManager {
         } ?: throw IllegalStateException("Playlist import timed out")
       } finally {
         if (process.isAlive) process.destroyForcibly()
-        runCatching { process.inputStream.close() }
+        val _ = runCatching { process.inputStream.close() }
         outputJob.cancel()
         exitJob.cancel()
       }

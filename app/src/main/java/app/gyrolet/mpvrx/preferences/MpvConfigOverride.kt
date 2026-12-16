@@ -74,7 +74,7 @@ enum class MpvConfigOverride(
       ) +
         // Only FongMi's mpv can send Dolby Vision straight to MediaCodec.
         if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_DOLBY_VISION_DIRECT) {
-          setOf("android-dolby-vision-output", "demuxer-dovi-profile7")
+          MpvConfigControlledFeatures.DOLBY_VISION
         } else {
           emptySet()
         },
@@ -122,6 +122,7 @@ enum class MpvConfigOverride(
         "volume-max",
         "ao",
         "audio-spdif",
+        "audio-crossfade",
       ),
   ),
   AUDIO_FILTERS(
@@ -253,6 +254,8 @@ enum class MpvConfigOverride(
 }
 
 object MpvConfigControlledFeatures {
+  val DOLBY_VISION = setOf("android-dolby-vision-output", "demuxer-dovi-profile7", "android-dovi-fel")
+
   val HDR_OUTPUT =
     setOf(
       "gpu-api",

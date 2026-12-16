@@ -156,7 +156,6 @@ data class JellyfinUiState(
   val musicArtists: List<JellyfinItem> = emptyList(),
   val musicAlbums: List<JellyfinItem> = emptyList(),
   val musicTracks: List<JellyfinItem> = emptyList(),
-  val musicGenres: List<JellyfinItem> = emptyList(),
   val isMusicLoading: Boolean = false,
   // Detail Sheet State
   val detailItem: JellyfinItem? = null,
@@ -2682,12 +2681,13 @@ class JellyfinViewModel(
         val localDownload = downloadManager.playableForJellyfinItem(targetItem.id)
         if (localDownload != null) {
           if (startFromBeginning) {
-            runCatching {
-              playbackStateRepository.deleteByTitle(PlaybackIdentity.forUri(localDownload.file.absolutePath))
-              playbackStateRepository.deleteByTitle(
-                PlaybackIdentity.forUri(Uri.fromFile(localDownload.file).toString()),
-              )
-            }
+            val _ =
+              runCatching {
+                playbackStateRepository.deleteByTitle(PlaybackIdentity.forUri(localDownload.file.absolutePath))
+                playbackStateRepository.deleteByTitle(
+                  PlaybackIdentity.forUri(Uri.fromFile(localDownload.file).toString()),
+                )
+              }
           }
           withContext(Dispatchers.Main) {
             playLocalCopyIfAvailable(
@@ -2703,10 +2703,11 @@ class JellyfinViewModel(
       }
 
       if (startFromBeginning) {
-        runCatching {
-          playbackStateRepository.deleteByTitle(mediaIdentifier)
-          playbackStateRepository.deleteByTitle(streamUrl)
-        }
+        val _ =
+          runCatching {
+            playbackStateRepository.deleteByTitle(mediaIdentifier)
+            playbackStateRepository.deleteByTitle(streamUrl)
+          }
       }
 
       val freshItemDeferred =
@@ -2740,27 +2741,28 @@ class JellyfinViewModel(
 
       if (positionSeconds > 0 && !isAudio) {
         val durationSec = (freshItem.runTimeTicks ?: targetItem.runTimeTicks ?: 0L) / JellyfinClient.TICKS_PER_SECOND
-        runCatching {
-          val existing = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
-          val stateToSave =
-            existing?.copy(
-              lastPosition = positionSeconds,
-              timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
-            ) ?: PlaybackStateEntity(
-              mediaTitle = mediaIdentifier,
-              lastPosition = positionSeconds,
-              playbackSpeed = 1.0,
-              videoZoom = 0f,
-              sid = -1,
-              secondarySid = -1,
-              subDelay = 0,
-              subSpeed = 1.0,
-              aid = -1,
-              audioDelay = 0,
-              timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
-            )
-          playbackStateRepository.upsert(stateToSave)
-        }
+        val _ =
+          runCatching {
+            val existing = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
+            val stateToSave =
+              existing?.copy(
+                lastPosition = positionSeconds,
+                timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
+              ) ?: PlaybackStateEntity(
+                mediaTitle = mediaIdentifier,
+                lastPosition = positionSeconds,
+                playbackSpeed = 1.0,
+                videoZoom = 0f,
+                sid = -1,
+                secondarySid = -1,
+                subDelay = 0,
+                subSpeed = 1.0,
+                aid = -1,
+                audioDelay = 0,
+                timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
+              )
+            playbackStateRepository.upsert(stateToSave)
+          }
       }
 
       // Fire scrobble start non-blocking in background
@@ -2970,27 +2972,28 @@ class JellyfinViewModel(
 
       if (positionSeconds > 0 && !isAudio) {
         val durationSec = (freshItem.runTimeTicks ?: firstItem.runTimeTicks ?: 0L) / JellyfinClient.TICKS_PER_SECOND
-        runCatching {
-          val existing = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
-          val stateToSave =
-            existing?.copy(
-              lastPosition = positionSeconds,
-              timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
-            ) ?: PlaybackStateEntity(
-              mediaTitle = mediaIdentifier,
-              lastPosition = positionSeconds,
-              playbackSpeed = 1.0,
-              videoZoom = 0f,
-              sid = -1,
-              secondarySid = -1,
-              subDelay = 0,
-              subSpeed = 1.0,
-              aid = -1,
-              audioDelay = 0,
-              timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
-            )
-          playbackStateRepository.upsert(stateToSave)
-        }
+        val _ =
+          runCatching {
+            val existing = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
+            val stateToSave =
+              existing?.copy(
+                lastPosition = positionSeconds,
+                timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
+              ) ?: PlaybackStateEntity(
+                mediaTitle = mediaIdentifier,
+                lastPosition = positionSeconds,
+                playbackSpeed = 1.0,
+                videoZoom = 0f,
+                sid = -1,
+                secondarySid = -1,
+                subDelay = 0,
+                subSpeed = 1.0,
+                aid = -1,
+                audioDelay = 0,
+                timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
+              )
+            playbackStateRepository.upsert(stateToSave)
+          }
       }
 
       launch {
@@ -3063,6 +3066,7 @@ class JellyfinViewModel(
               } else {
                 state.detailItem
               },
+            detailEpisodes = updateList(state.detailEpisodes),
           )
         }
       }

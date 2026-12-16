@@ -10,7 +10,6 @@
 package app.gyrolet.mpvrx.ui.player
 
 import android.content.Context
-import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.os.Environment
 import android.os.SystemClock
@@ -85,6 +84,10 @@ class MPVView(
 
   var isExiting = false
   private var lastRequestedFrameRate = Float.NaN
+
+  // Some Android 11 OEM builds ship a framework without Surface.setFrameRate; the resulting
+  // NoSuchMethodError is an Error, not an Exception (#1142). Once seen, stop requesting.
+  private var surfaceFrameRateUnsupported = false
   var forceOpenGlFallback = false
 
   // Android may create the Surface while the core is still initializing on IO. Do not let its
@@ -95,7 +98,7 @@ class MPVView(
   // Vision tracks while the OSD layer is attached.
   private var dolbyVisionDirectOutput =
     DolbyVisionDirect.wantsDirectOutput(
-      decoderPreferences.dolbyVisionDirect.get(),
+      decoderPreferences.dolbyVisionOptions().direct,
       decoderPreferences.mediaCodecEmbed.get(),
     )
   private var surfaceRecovery: Runnable? = null
@@ -529,10 +532,9 @@ class MPVView(
         "android-vulkan-aimagereader-backend",
         decoderPreferences.vulkanFrameImport.get().mpvValue,
       )
-      PlaybackSession.setOptionString(
-        "demuxer-dovi-profile7",
-        decoderPreferences.doviProfile7.get().mpvValueFor(directOutput = false),
-      )
+      // FongMi's mpv only supplies the HLS MIME type after an extended M3U header, which keeps
+      // probing intact for every other input.
+      PlaybackSession.setOptionString("demuxer-lavf-hls-hint", "yes")
       // postInitOptions loads the user scripts itself, so they can be unloaded again live.
       PlaybackSession.setOptionString("load-scripts", "no")
     }
@@ -736,10 +738,10 @@ class MPVView(
     }
 
     val mod: MutableList<String> = mutableListOf()
-    event.isShiftPressed && mod.add("shift")
-    event.isCtrlPressed && mod.add("ctrl")
-    event.isAltPressed && mod.add("alt")
-    event.isMetaPressed && mod.add("meta")
+    if (event.isShiftPressed) mod.add("shift")
+    if (event.isCtrlPressed) mod.add("ctrl")
+    if (event.isAltPressed) mod.add("alt")
+    if (event.isMetaPressed) mod.add("meta")
 
     val action = if (event.action == KeyEvent.ACTION_DOWN) "keydown" else "keyup"
     mod.add(mapped)
@@ -834,12 +836,10 @@ class MPVView(
 
   private fun ensureOsdSurfaceAttached() {
     val surface = osdSurface ?: return
-    if (isExiting ||
-      !surfaceBindingEnabled ||
-      !renderCallbacksEnabled ||
-      !surface.isValid ||
-      PlaybackSession.isOsdSurfaceAttachedTo(this)
-    ) {
+    if (isExiting || !surfaceBindingEnabled || !renderCallbacksEnabled || !surface.isValid) return
+    val useDirectOutput = dolbyVisionDirectOutput && !isTextureSurface
+    if (PlaybackSession.isOsdSurfaceAttachedTo(this)) {
+      PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = useDirectOutput)
       return
     }
     PlaybackSession.bindOsdSurface(
@@ -847,7 +847,7 @@ class MPVView(
       osdSurfaceWidth,
       osdSurfaceHeight,
       owner = this,
-      dolbyVisionDirect = dolbyVisionDirectOutput,
+      dolbyVisionDirect = useDirectOutput,
     )
   }
 
@@ -855,7 +855,9 @@ class MPVView(
   internal fun setDolbyVisionDirectOutput(enabled: Boolean) {
     if (dolbyVisionDirectOutput == enabled) return
     dolbyVisionDirectOutput = enabled
-    if (renderCallbacksEnabled && !isExiting) PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = enabled)
+    if (renderCallbacksEnabled && !isExiting) {
+      PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = enabled && !isTextureSurface)
+    }
   }
 
   override fun onOsdSurfaceAvailable(
@@ -894,6 +896,7 @@ class MPVView(
    */
   internal fun updateFrameRate(fps: Double? = null) {
     if (
+      surfaceFrameRateUnsupported ||
       android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
       isExiting ||
       !surfaceBindingEnabled ||
@@ -932,8 +935,11 @@ class MPVView(
       )
       lastRequestedFrameRate = requested
       Log.d(TAG, "Requested content frame rate ${"%.3f".format(requested)} Hz")
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to set frame rate on surface", e)
+    } catch (e: Throwable) {
+      // NoSuchMethodError on frameworks missing setFrameRate escapes catch(Exception) (#1142):
+      // disable surface frame-rate requests instead of crashing or retrying on every call.
+      surfaceFrameRateUnsupported = true
+      Log.e(TAG, "Surface.setFrameRate unavailable; disabling surface frame-rate requests", e)
     }
   }
 
@@ -1200,7 +1206,6 @@ class MPVView(
         selectRuntimeStableAnime4K(
           mode = mode,
           quality = decoderPreferences.anime4kQuality.get(),
-          context = context,
           enableIn4k = decoderPreferences.anime4kIn4k.get(),
         )
       selection.reason?.let { reason ->

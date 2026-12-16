@@ -83,10 +83,13 @@ import app.gyrolet.mpvrx.domain.torrent.normalizeTorrentSource
 import app.gyrolet.mpvrx.preferences.NetworkBookmarkPreferences
 import app.gyrolet.mpvrx.preferences.YtdlPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.presentation.Screen
 import app.gyrolet.mpvrx.repository.wyzie.WyzieSearchRepository
 import app.gyrolet.mpvrx.ui.browser.cards.NetworkConnectionCard
+import app.gyrolet.mpvrx.ui.browser.components.BrowserHeaderCornerRadius
+import app.gyrolet.mpvrx.ui.browser.components.BrowserHeaderShape
 import app.gyrolet.mpvrx.ui.browser.components.BrowserTopBar
+import app.gyrolet.mpvrx.ui.browser.components.browserHeaderColor
+import app.gyrolet.mpvrx.ui.browser.components.browserTopBarColors
 import app.gyrolet.mpvrx.ui.browser.dialogs.AddConnectionSheet
 import app.gyrolet.mpvrx.ui.browser.dialogs.EditConnectionSheet
 import app.gyrolet.mpvrx.ui.browser.fab.FabPlacement
@@ -103,6 +106,7 @@ import app.gyrolet.mpvrx.ui.torrent.TorrentSelectionScreen
 import app.gyrolet.mpvrx.ui.torrent.TorrentSelectionViewModel
 import app.gyrolet.mpvrx.ui.torrent.loadViewedFileIndices
 import app.gyrolet.mpvrx.ui.torrent.saveViewedFileIndices
+import app.gyrolet.mpvrx.ui.utils.BottomOverlayAwareScreen
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.NavigationPager
 import app.gyrolet.mpvrx.ui.utils.navigateTo
@@ -130,7 +134,7 @@ private enum class NetworkTab(
 }
 
 @Serializable
-object NetworkStreamingScreen : Screen {
+object NetworkStreamingScreen : BottomOverlayAwareScreen {
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   override fun Content() {
@@ -305,15 +309,6 @@ object NetworkStreamingScreen : Screen {
 
     val pagerState = rememberPagerState { NetworkTab.entries.size }
 
-    val headerContainerColor =
-      if (app.gyrolet.mpvrx.ui.theme.LocalAppWallpaperActive.current) {
-        Color.Transparent
-      } else if (MaterialTheme.colorScheme.background == Color.Black) {
-        Color.Black
-      } else {
-        MaterialTheme.colorScheme.surfaceContainer
-      }
-
     Scaffold(
       contentWindowInsets = FabPlacement.scaffoldInsets(),
       containerColor =
@@ -322,10 +317,7 @@ object NetworkStreamingScreen : Screen {
       modifier = Modifier.fillMaxSize(),
       topBar = {
         Column(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .background(headerContainerColor),
+          modifier = Modifier.fillMaxWidth().background(browserHeaderColor(), BrowserHeaderShape),
         ) {
           if (isSearching) {
             InlineSearchBar(
@@ -366,6 +358,7 @@ object NetworkStreamingScreen : Screen {
             Box {
               BrowserTopBar(
                 title = stringResource(R.string.ui_network),
+                colors = browserTopBarColors(containerColor = Color.Transparent),
                 isInSelectionMode = false,
                 selectedCount = 0,
                 totalCount = connections.size + recentLinks.size + allMediaGroups.size + resolvedFolderBookmarks.size,
@@ -435,7 +428,7 @@ object NetworkStreamingScreen : Screen {
               )
             }
           }
-          HorizontalDivider()
+          HorizontalDivider(Modifier.padding(horizontal = BrowserHeaderCornerRadius))
         }
       },
       floatingActionButton = {
@@ -855,7 +848,7 @@ private fun LocalNetworkContent(
         )
       }
     } else {
-      items(connections, key = { it.id }) { connection ->
+      items(connections, key = { it.id }, contentType = { "connection" }) { connection ->
         val status = connectionStatuses[connection.id]
         NetworkConnectionCard(
           connection = connection,

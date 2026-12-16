@@ -81,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1168,12 +1169,17 @@ fun JellyfinRowSkeleton(
 
   val baseColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)
   val shimmerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f)
-  val shimmerBrush =
-    Brush.linearGradient(
-      colors = listOf(baseColor, shimmerColor, baseColor),
-      start = Offset(shimmerTranslate.value - 300f, 0f),
-      end = Offset(shimmerTranslate.value, 0f),
-    )
+  // Read the sweep while drawing so the placeholders redraw each frame without recomposing the row.
+  val shimmerFill =
+    Modifier.drawBehind {
+      drawRect(
+        Brush.linearGradient(
+          colors = listOf(baseColor, shimmerColor, baseColor),
+          start = Offset(shimmerTranslate.value - 300f, 0f),
+          end = Offset(shimmerTranslate.value, 0f),
+        ),
+      )
+    }
 
   Column(
     modifier = modifier.fillMaxWidth(),
@@ -1204,7 +1210,7 @@ fun JellyfinRowSkeleton(
                 .fillMaxWidth()
                 .aspectRatio(aspectRatio)
                 .clip(RoundedCornerShape(8.dp))
-                .background(shimmerBrush),
+                .then(shimmerFill),
           )
           Spacer(Modifier.height(8.dp))
           Box(
@@ -1213,7 +1219,7 @@ fun JellyfinRowSkeleton(
                 .fillMaxWidth(0.7f)
                 .height(14.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(shimmerBrush),
+                .then(shimmerFill),
           )
           Spacer(Modifier.height(4.dp))
           Box(
@@ -1222,7 +1228,7 @@ fun JellyfinRowSkeleton(
                 .fillMaxWidth(0.4f)
                 .height(12.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(shimmerBrush),
+                .then(shimmerFill),
           )
         }
       }
@@ -2129,11 +2135,12 @@ fun JellyfinEpisodeCard(
   downloadProgress: Float? = null,
   onDownload: (() -> Unit)? = null,
   onCancelDownload: (() -> Unit)? = null,
+  onTogglePlayed: (() -> Unit)? = null,
 ) {
   val hasOwnImage = !item.primaryImageTag.isNullOrBlank()
   val fallbackSeriesImage =
     !hasOwnImage && !item.seriesId.isNullOrBlank() && !item.seriesPrimaryImageTag.isNullOrBlank()
-  val imageItemId = if (fallbackSeriesImage) item.seriesId!! else item.id
+  val imageItemId = if (fallbackSeriesImage) item.seriesId else item.id
   val imageTag = if (fallbackSeriesImage) item.seriesPrimaryImageTag else item.primaryImageTag
 
   val imageUrl =
@@ -2417,53 +2424,85 @@ fun JellyfinEpisodeCard(
         }
       }
 
-      when (downloadState) {
-        EpisodeDownloadState.NOT_DOWNLOADED ->
-          IconButton(
-            onClick = { onDownload?.invoke() },
-            modifier =
-              Modifier
-                .size(36.dp)
-                .tvFocusHighlight(CircleShape, clipToShape = false),
-          ) {
-            Icon(
-              imageVector = Icons.RoundedFilled.Download,
-              contentDescription = stringResource(R.string.downloads_download),
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
+      if (onTogglePlayed != null || downloadState != null) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          if (onTogglePlayed != null) {
+            IconButton(
+              onClick = onTogglePlayed,
+              modifier =
+                Modifier
+                  .size(36.dp)
+                  .tvFocusHighlight(CircleShape, clipToShape = false),
+            ) {
+              Icon(
+                imageVector = if (item.isPlayed) Icons.RoundedFilled.Check else Icons.RoundedFilled.Visibility,
+                contentDescription =
+                  stringResource(
+                    if (item.isPlayed) R.string.video_action_mark_unwatched else R.string.video_action_mark_watched,
+                  ),
+                tint =
+                  if (item.isPlayed) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                modifier = Modifier.size(20.dp),
+              )
+            }
           }
-        EpisodeDownloadState.ACTIVE ->
-          IconButton(
-            onClick = { onCancelDownload?.invoke() },
-            modifier =
-              Modifier
-                .size(36.dp)
-                .tvFocusHighlight(CircleShape, clipToShape = false),
-          ) {
-            HotstarDownloadProgressCircle(
-              progress = downloadProgress ?: 0f,
-              modifier = Modifier.size(20.dp),
-              strokeWidth = 2.5.dp,
-            )
+
+          when (downloadState) {
+            EpisodeDownloadState.NOT_DOWNLOADED ->
+              IconButton(
+                onClick = { onDownload?.invoke() },
+                modifier =
+                  Modifier
+                    .size(36.dp)
+                    .tvFocusHighlight(CircleShape, clipToShape = false),
+              ) {
+                Icon(
+                  imageVector = Icons.RoundedFilled.Download,
+                  contentDescription = stringResource(R.string.downloads_download),
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            EpisodeDownloadState.ACTIVE ->
+              IconButton(
+                onClick = { onCancelDownload?.invoke() },
+                modifier =
+                  Modifier
+                    .size(36.dp)
+                    .tvFocusHighlight(CircleShape, clipToShape = false),
+              ) {
+                HotstarDownloadProgressCircle(
+                  progress = downloadProgress ?: 0f,
+                  modifier = Modifier.size(20.dp),
+                  strokeWidth = 2.5.dp,
+                )
+              }
+            EpisodeDownloadState.DOWNLOADED ->
+              IconButton(
+                onClick = {},
+                modifier =
+                  Modifier
+                    .size(36.dp)
+                    .focusableWhen(!DeviceFormFactor.isTelevision(LocalContext.current))
+                    .tvFocusHighlight(CircleShape, clipToShape = false),
+              ) {
+                Icon(
+                  imageVector = Icons.RoundedFilled.CheckCircle,
+                  contentDescription = stringResource(R.string.downloads_downloaded),
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            null -> {}
           }
-        EpisodeDownloadState.DOWNLOADED ->
-          IconButton(
-            onClick = {},
-            modifier =
-              Modifier
-                .size(36.dp)
-                .focusableWhen(!DeviceFormFactor.isTelevision(LocalContext.current))
-                .tvFocusHighlight(CircleShape, clipToShape = false),
-          ) {
-            Icon(
-              imageVector = Icons.RoundedFilled.CheckCircle,
-              contentDescription = stringResource(R.string.downloads_downloaded),
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-        null -> {}
+        }
       }
     }
   }
@@ -2489,17 +2528,24 @@ fun HotstarDownloadProgressCircle(
     label = "download_progress",
   )
 
-  val infiniteTransition = rememberInfiniteTransition(label = "indeterminate_spin")
-  val indeterminateRotation by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 360f,
-    animationSpec =
-      infiniteRepeatable(
-        animation = tween(1200, easing = LinearEasing),
-        repeatMode = RepeatMode.Restart,
-      ),
-    label = "spin_angle",
-  )
+  // The spin only drives the indeterminate (progress <= 0) arc; don't keep a perpetual frame
+  // clock alive for every card that already has a determinate progress value.
+  val indeterminateRotation: androidx.compose.runtime.State<Float> =
+    if (progress <= 0f) {
+      rememberInfiniteTransition(label = "indeterminate_spin")
+        .animateFloat(
+          initialValue = 0f,
+          targetValue = 360f,
+          animationSpec =
+            infiniteRepeatable(
+              animation = tween(1200, easing = LinearEasing),
+              repeatMode = RepeatMode.Restart,
+            ),
+          label = "spin_angle",
+        )
+    } else {
+      remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    }
 
   Box(
     modifier = modifier,
@@ -2538,7 +2584,7 @@ fun HotstarDownloadProgressCircle(
         // Queued / initial state: smoothly spinning arc
         drawArc(
           color = progressColor,
-          startAngle = -90f + indeterminateRotation,
+          startAngle = -90f + indeterminateRotation.value,
           sweepAngle = 70f,
           useCenter = false,
           topLeft = topLeft,

@@ -350,7 +350,12 @@ object MediaFileRepository : KoinComponent {
         val names = indexedNames[key].orEmpty()
         // The same directory can be reached through a parent grant and its own.
         val seen = hashSetOf<String>()
-        val extra = media.filter { it.displayName.lowercase(Locale.ROOT).let { name -> name !in names && seen.add(name) } }
+        val extra =
+          media.filter {
+            it.displayName.lowercase(Locale.ROOT).let { name ->
+              name !in names && seen.add(name)
+            }
+          }
         if (extra.isNotEmpty()) put(key, GrantOnlyMedia(localPaths.getValue(key), extra))
       }
     }
@@ -400,7 +405,14 @@ object MediaFileRepository : KoinComponent {
     if (grantOnly.isEmpty()) return folders
     return folders.map { folder ->
       val extra =
-        if (ScopedHiddenFolderScanner.isScopedFolder(folder.path)) null else storagePathKey(folder.path)?.let(grantOnly::get)
+        if (ScopedHiddenFolderScanner.isScopedFolder(
+            folder.path,
+          )
+        ) {
+          null
+        } else {
+          storagePathKey(folder.path)?.let(grantOnly::get)
+        }
       if (extra == null) {
         folder
       } else {
@@ -660,6 +672,7 @@ object MediaFileRepository : KoinComponent {
 
   /**
    * Searches MediaStore audio by title/artist/album/display name for the Music tab search.
+   * Every whitespace-separated word in [query] must match some field, in any order.
    */
   suspend fun searchAudio(
     context: Context,
@@ -669,12 +682,19 @@ object MediaFileRepository : KoinComponent {
     withContext(Dispatchers.IO) {
       val results = mutableListOf<Video>()
       try {
-        val like = "%${query.trim()}%"
-        val selection =
+        // Keyword search: every word must match some field, in any order, so build one
+        // LIKE group per word and AND them. A blank query falls back to a single empty
+        // word, matching everything as before.
+        val tokens =
+          query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.ifEmpty { listOf("") }
+        val perWordSelection =
           "${MediaStore.Audio.Media.TITLE} LIKE ? OR " +
             "${MediaStore.Audio.Media.ARTIST} LIKE ? OR " +
             "${MediaStore.Audio.Media.ALBUM} LIKE ? OR " +
             "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?"
+        val selection = tokens.joinToString(" AND ") { "($perWordSelection)" }
+        val selectionArgs =
+          tokens.flatMap { token -> List(4) { "%$token%" } }.toTypedArray()
         val projection =
           arrayOf(
             MediaStore.Audio.Media._ID,
@@ -692,7 +712,7 @@ object MediaFileRepository : KoinComponent {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             projection,
             selection,
-            arrayOf(like, like, like, like),
+            selectionArgs,
             "${MediaStore.Audio.Media.TITLE} ASC",
           )?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)

@@ -89,9 +89,14 @@ object AboutScreen : ScrollableSettingsScreen {
   override fun Content() {
     val context = LocalContext.current
     val backstack = LocalBackStack.current
-    val packageManager: PackageManager = context.packageManager
-    val packageInfo = packageManager.getPackageInfo(context.packageName, 0)
-    val versionName = packageInfo.versionName?.substringBefore('-') ?: BuildConfig.VERSION_NAME
+    // A binder call to the package manager, and the installed version cannot change while this shows.
+    val versionName =
+      remember(context) {
+        context.packageManager
+          .getPackageInfo(context.packageName, 0)
+          .versionName
+          ?.substringBefore('-') ?: BuildConfig.VERSION_NAME
+      }
     val buildType = BuildConfig.BUILD_TYPE
     val githubRepoUrl = stringResource(R.string.github_repo_url)
     val privacyPolicyUrl = stringResource(R.string.privacy_policy_url)
@@ -140,17 +145,18 @@ object AboutScreen : ScrollableSettingsScreen {
             modifier =
               Modifier
                 .drawWithCache {
-                  val cx = size.width - size.width * fraction
-                  val cy = size.height * fraction
-
-                  val gradient =
-                    Brush.radialGradient(
-                      colors = listOf(colorPrimary, colorTertiary),
-                      center = Offset(cx, cy),
-                      radius = 800f,
-                    )
-
                   onDrawBehind {
+                    // Read `fraction` here, in the draw phase: reading it in the cache block
+                    // invalidated the cache (and rebuilt this gradient) on every animation
+                    // frame of the infinite transition.
+                    val cx = size.width - size.width * fraction
+                    val cy = size.height * fraction
+                    val gradient =
+                      Brush.radialGradient(
+                        colors = listOf(colorPrimary, colorTertiary),
+                        center = Offset(cx, cy),
+                        radius = 800f,
+                      )
                     drawRoundRect(
                       brush = gradient,
                       cornerRadius =
@@ -160,7 +166,8 @@ object AboutScreen : ScrollableSettingsScreen {
                         ),
                     )
                   }
-                }.padding(16.dp),
+                }
+                .padding(16.dp),
           ) {
             Column {
               Row(verticalAlignment = Alignment.CenterVertically) {
@@ -348,7 +355,7 @@ object AboutScreen : ScrollableSettingsScreen {
                   )
                 }
                 Text(
-                  text = collectDeviceInfo(),
+                  text = collectDeviceInfo(includeFongMiFfmpegSuffix = !BuildConfig.IS_PLAY_STORE_BUILD),
                   modifier = Modifier.padding(bottom = 8.dp),
                   style = MaterialTheme.typography.bodySmall,
                   color = cs.onPrimaryContainer.copy(alpha = 0.85f),
