@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,8 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
@@ -62,7 +62,6 @@ import app.gyrolet.mpvrx.domain.fonts.GoogleFontsRepository
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.DEFAULT_SUBTITLE_FONT_FAMILY
 import app.gyrolet.mpvrx.preferences.LEGACY_DEFAULT_SUBTITLE_FONT_FAMILY
-import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
 import app.gyrolet.mpvrx.preferences.SubtitlesPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.components.AppPickerSheet
@@ -98,6 +97,7 @@ import org.koin.compose.koinInject
 import androidx.compose.runtime.collectAsState as collectFlowAsState
 import app.gyrolet.mpvrx.presentation.components.AppAlertDialog as AlertDialog
 import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton as TextButton
+import app.gyrolet.mpvrx.presentation.components.AppSecureTextField
 import app.gyrolet.mpvrx.presentation.components.AppTextField as TextField
 import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import app.gyrolet.mpvrx.ui.preferences.components.AppListPreference as ListPreference
@@ -401,7 +401,6 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                   )
                 },
               )
-
 
               val secondaryPinchZoom by preferences.secondarySubPinchZoom.collectAsState()
               SwitchPreference(
@@ -1296,6 +1295,8 @@ fun MultiChoicePreference(
           }
         }
       }
+    val showSearch = values.size >= 8
+    val listStartsAtSheetHeader = !showSearch && filteredValues.isNotEmpty()
     AppPickerSheet(
       onDismissRequest = {
         showDialog = false
@@ -1303,6 +1304,7 @@ fun MultiChoicePreference(
       },
       titleContent = title,
       scrollContent = false,
+      contentTopPadding = if (listStartsAtSheetHeader) 0.dp else 8.dp,
       actions = {
         TextButton(onClick = {
           showDialog = false
@@ -1313,7 +1315,7 @@ fun MultiChoicePreference(
       },
     ) {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (values.size >= 8) {
+        if (showSearch) {
           PlayerSheetSearchField(
             query = query,
             onQueryChange = { query = it },
@@ -1327,7 +1329,10 @@ fun MultiChoicePreference(
             modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
           )
         } else {
-          LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+            contentPadding = PaddingValues(top = if (listStartsAtSheetHeader) 8.dp else 0.dp),
+          ) {
             items(count = filteredValues.size, key = { index -> filteredValues[index].first }) { index ->
               val entry = filteredValues[index]
               val key = entry.first
@@ -1434,7 +1439,7 @@ private fun SubtitleApiKeyPreference(
               spec.dialogTextRes?.let { stringResource(it) }
                 ?: stringResource(R.string.pref_subtitle_api_key_dialog_text, spec.providerName),
           )
-          TextField(
+          AppSecureTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
@@ -1444,9 +1449,9 @@ private fun SubtitleApiKeyPreference(
                   ?: stringResource(R.string.pref_subtitle_api_key_placeholder),
               )
             },
-            singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+            textObfuscationMode =
+              if (showApiKey) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
             trailingIcon = {
               Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(

@@ -24,6 +24,7 @@ import app.gyrolet.mpvrx.preferences.FoldersPreferences
 import app.gyrolet.mpvrx.repository.MediaFileRepository
 import app.gyrolet.mpvrx.ui.browser.base.BaseBrowserViewModel
 import app.gyrolet.mpvrx.ui.player.PlaybackIdentity
+import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
 import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.MediaLibraryEvents
 import app.gyrolet.mpvrx.utils.media.MetadataRetrieval
@@ -42,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -49,6 +51,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -106,6 +109,10 @@ class FileSystemBrowserViewModel(
   // Similar to Fossify's final sorted items list
   private val _items = MutableStateFlow<List<FileSystemItem>>(emptyList())
   val items: StateFlow<List<FileSystemItem>> = _items.asStateFlow()
+  val recentlyPlayedFilePath =
+    RecentlyPlayedOps
+      .observeLastPlayedVideoPath(items.map { listing -> listing.filterIsInstance<FileSystemItem.VideoFile>().map { it.video } })
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
   // Video playback progress map - similar to Fossify's playback tracking
   private val _videoFilesWithPlayback = MutableStateFlow<Map<Long, Float>>(emptyMap())
@@ -810,77 +817,68 @@ class FileSystemBrowserViewModel(
                 )
               }
             scanResult
-              .onSuccess { items ->
+              .onSuccess { scannedItems ->
                 ensureActive()
                 // Get previous count for this path
                 val previousCount = itemCountByPath[path] ?: 0
 
                 // Check if folder became empty after having items
-                if (previousCount > 0 && items.isEmpty()) {
+                if (previousCount > 0 && scannedItems.isEmpty()) {
                   _itemsWereDeletedOrMoved.value = true
                   Log.d(TAG, "Folder became empty (had $previousCount items before)")
-                } else if (items.isNotEmpty()) {
+                } else if (scannedItems.isNotEmpty()) {
                   // Reset flag if folder now has items
                   _itemsWereDeletedOrMoved.value = false
                 }
 
                 // Update count for this path
-                itemCountByPath[path] = items.size
+                itemCountByPath[path] = scannedItems.size
+
+                // The listing carries no probed metadata. Restore what is known for each unchanged
+                // file before showing it, so durations, chips and watched marks appear with the
+                // rows instead of after every file has been looked up again.
+                val listedVideos = scannedItems.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+                val shownVideos =
+                  if (loadedDirectoryPath == path) {
+                    unsortedItemsState.value.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+                  } else {
+                    emptyList()
+                  }
+                val known =
+                  withContext(Dispatchers.IO) {
+                    MetadataRetrieval.restoreKnownMetadata(listedVideos, metadataCache, shown = shownVideos)
+                  }
+                ensureActive()
+                val items = withVideos(scannedItems, known.videos)
 
                 unsortedItemsState.value = items
                 _isLoading.value = false
                 loadedDirectoryPath = path
                 reconcileItemChanges(path, items, scanRevision)
+                applyPlaybackState(items)
 
                 val folderCount = items.filterIsInstance<FileSystemItem.Folder>().size
-                val videoCount = items.filterIsInstance<FileSystemItem.VideoFile>().size
-                Log.d(TAG, "Loaded directory: $path with $folderCount folders, $videoCount videos")
+                Log.d(TAG, "Loaded directory: $path with $folderCount folders, ${listedVideos.size} videos")
 
                 val needsDuration = browserPreferences.folderSortType.get() == FolderSortType.VideoCount
-                val enrichedItems =
-                  if (videoCount > 0) {
-                    val videoFiles = items.filterIsInstance<FileSystemItem.VideoFile>()
-                    val enrichedVideos =
-                      withContext(Dispatchers.IO) {
-                        val videos =
-                          MetadataRetrieval.restoreCachedMetadata(
-                            videoFiles.map { it.video },
-                            metadataCache,
-                            includeLocalFiles = true,
-                          )
-                        MetadataRetrieval.enrichVideosIfNeeded(
-                          context = getApplication(),
-                          videos = videos,
-                          browserPreferences = browserPreferences,
-                          metadataCache = metadataCache,
-                          needsDuration = needsDuration,
-                        )
-                      }
-
-                    // Replace videos in items with enriched versions
-                    val enrichedVideoMap = enrichedVideos.associateBy { it.id }
-                    items.map { item ->
-                      when (item) {
-                        is FileSystemItem.VideoFile -> {
-                          val enrichedVideo = enrichedVideoMap[item.video.id]
-                          if (enrichedVideo != null) {
-                            item.copy(video = enrichedVideo)
-                          } else {
-                            item
-                          }
-                        }
-                        else -> item
-                      }
+                val pending =
+                  MetadataRetrieval.pendingMetadata(known.videos, browserPreferences, known.probedPaths, needsDuration)
+                if (pending.isNotEmpty()) {
+                  val probed =
+                    withContext(Dispatchers.IO) {
+                      MetadataRetrieval.enrichVideosIfNeeded(
+                        context = getApplication(),
+                        videos = pending,
+                        browserPreferences = browserPreferences,
+                        metadataCache = metadataCache,
+                        needsDuration = needsDuration,
+                      )
                     }
-                  } else {
-                    items
-                  }
-
-                ensureActive()
-                unsortedItemsState.value = enrichedItems
-
-                // Load playback info and NEW-state data for videos in the current tree view.
-                applyPlaybackState(enrichedItems)
+                  ensureActive()
+                  val enrichedItems = withVideos(items, probed)
+                  unsortedItemsState.value = enrichedItems
+                  applyPlaybackState(enrichedItems)
+                }
               }.onFailure { error ->
                 if (error is CancellationException) throw error
                 ensureActive()
@@ -898,6 +896,18 @@ class FileSystemBrowserViewModel(
           if (isActive) _isLoading.value = false
         }
       }
+  }
+
+  /** [items] with each video row replaced by its version in [videos], matched by path. */
+  private fun withVideos(
+    items: List<FileSystemItem>,
+    videos: List<Video>,
+  ): List<FileSystemItem> {
+    if (videos.isEmpty()) return items
+    val byPath = videos.associateBy { it.path }
+    return items.map { item ->
+      if (item is FileSystemItem.VideoFile) byPath[item.video.path]?.let { item.copy(video = it) } ?: item else item
+    }
   }
 
   private fun showDirectoryLoadError(

@@ -12,7 +12,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
-import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassActive
 import app.gyrolet.mpvrx.ui.utils.LocalCurrentScreen
 
@@ -146,6 +145,7 @@ private val liveDecoderSettings =
         // These take effect with the next decoder or file.
         R.string.pref_decoder_vulkan_import_title,
         R.string.pref_decoder_dovi_p7_title,
+        R.string.pref_decoder_dovi_fel_title,
       )
     } else {
       emptySet()
@@ -157,6 +157,8 @@ private val settingNativeOptions =
     R.string.pref_audio_volume_normalization_title to setOf("af"),
     R.string.pref_audio_drc_title to setOf("af"),
     R.string.pref_audio_spatial_title to setOf("af"),
+    R.string.pref_audio_skip_silence_title to setOf("af"),
+    R.string.pref_audio_crossfade_title to setOf("audio-crossfade"),
     R.string.pref_audio_channels to setOf("af", "audio-channels"),
     R.string.pref_audio_volume_boost_cap to setOf("volume-max"),
     R.string.pref_audio_output_title to setOf("ao"),
@@ -177,6 +179,7 @@ private val settingNativeOptions =
     R.string.pref_decoder_vulkan_experimental_title to setOf("gpu-api", "gpu-context"),
     R.string.pref_decoder_vulkan_import_title to setOf("android-vulkan-aimagereader-backend"),
     R.string.pref_decoder_dovi_p7_title to setOf("demuxer-dovi-profile7"),
+    R.string.pref_decoder_dovi_fel_title to setOf("android-dovi-fel"),
     R.string.pref_keep_video_frame_title to setOf("android-keep-video-frame"),
     R.string.pref_decoder_debanding_title to
       setOf(

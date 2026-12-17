@@ -99,6 +99,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.platform.LocalLocaleList
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -966,6 +967,7 @@ private fun pillScript(
 ): PillScript {
   val rows = mutableListOf<PillRow>()
   val stops = mutableListOf<PillStop>()
+
   fun companion(line: SyncedLine): String? {
     val original = line.line.trim()
     val translated =
@@ -973,7 +975,8 @@ private fun pillScript(
         mode == LyricsTranslationDisplayMode.DualLine && it.isNotEmpty() && !it.equals(original, ignoreCase = true)
       }
     return translated ?: line.romanization?.trim()?.takeIf {
-      it.isNotEmpty() && !it.equals(original, ignoreCase = true) &&
+      it.isNotEmpty() &&
+        !it.equals(original, ignoreCase = true) &&
         !(mode == LyricsTranslationDisplayMode.Replace && it.equals(line.translation?.trim(), ignoreCase = true))
     }
   }
@@ -1019,16 +1022,18 @@ private fun pillScript(
       )
     if (hasCompanion) {
       rows += PillRow(companion(line).orEmpty(), small = true, startMs = start, endMs = end)
-    } else line.background?.takeIf { it.line.isNotBlank() }?.let {
-      rows +=
-        PillRow(
-          it.line,
-          it,
-          small = true,
-          startMs = it.time.toLong(),
-          endMs = it.endTime?.toLong()?.takeIf { stop -> stop > it.time } ?: end,
-          ownerMs = start,
-        )
+    } else {
+      line.background?.takeIf { it.line.isNotBlank() }?.let {
+        rows +=
+          PillRow(
+            it.line,
+            it,
+            small = true,
+            startMs = it.time.toLong(),
+            endMs = it.endTime?.toLong()?.takeIf { stop -> stop > it.time } ?: end,
+            ownerMs = start,
+          )
+      }
     }
     val time = (start - 300L).coerceAtLeast(0)
     while (stops.size > 1 && stops.last().timeMs >= time) stops.removeAt(stops.lastIndex)
@@ -1081,10 +1086,11 @@ private fun PillLyricRows(
   val direction = LocalLayoutDirection.current
   val resolver = LocalFontFamilyResolver.current
   val font = LocalAppFontFamily.current
-  val prepared by produceState<PreparedScript?>(null, script, density, font, direction) {
+  val localeList = LocalLocaleList.current
+  val prepared by produceState<PreparedScript?>(null, script, density, font, direction, localeList) {
     value =
       withContext(Dispatchers.Default) {
-        val measurer = TextMeasurer(resolver, density, direction, cacheSize = 0)
+        val measurer = TextMeasurer(resolver, localeList, density, direction, cacheSize = 0)
         val rows =
           script.rows.map { row ->
             val layout =

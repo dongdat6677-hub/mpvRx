@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
@@ -45,6 +44,7 @@ import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.LyricsTranslationDisplayMode
 import app.gyrolet.mpvrx.preferences.MediaLibraryType
 import app.gyrolet.mpvrx.preferences.MediaServerPreferences
+import app.gyrolet.mpvrx.preferences.AudioNightMode
 import app.gyrolet.mpvrx.preferences.MusicSourceProvider
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
@@ -56,6 +56,8 @@ import app.gyrolet.mpvrx.ui.utils.popSafely
 import app.gyrolet.mpvrx.utils.media.MediaLibraryEvents
 import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
+import kotlin.math.roundToInt
+import app.gyrolet.mpvrx.presentation.components.AppSecureTextField
 import app.gyrolet.mpvrx.presentation.components.AppTextField as TextField
 import app.gyrolet.mpvrx.ui.components.AppSlider as Slider
 import app.gyrolet.mpvrx.ui.preferences.components.AppListPreference as ListPreference
@@ -407,6 +409,21 @@ object AudioPreferencesScreen : ScrollableSettingsScreen {
                 )
 
                 PreferenceDivider()
+                val showVolumeSlider by preferences.showVolumeSlider.collectAsState()
+                SwitchPreference(
+                  modifier = Modifier.settingsSearchTarget(R.string.pref_audio_volume_slider_title),
+                  value = showVolumeSlider,
+                  onValueChange = { preferences.showVolumeSlider.set(it) },
+                  title = { Text(stringResource(R.string.pref_audio_volume_slider_title)) },
+                  summary = {
+                    Text(
+                      stringResource(R.string.pref_audio_volume_slider_summary),
+                      color = MaterialTheme.colorScheme.outline,
+                    )
+                  },
+                )
+
+                PreferenceDivider()
                 val immersiveArtwork by preferences.immersiveArtwork.collectAsState()
                 SwitchPreference(
                   modifier = Modifier.settingsSearchTarget(R.string.pref_audio_immersive_artwork_title),
@@ -532,12 +549,10 @@ object AudioPreferencesScreen : ScrollableSettingsScreen {
                       textField = { value, onValueChange, _ ->
                         Column {
                           Text(stringResource(R.string.pref_spotify_sp_dc_cookie_dialog_desc))
-                          TextField(
+                          AppSecureTextField(
                             value = value,
                             onValueChange = onValueChange,
                             modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
                           )
                         }
                       },
@@ -646,6 +661,22 @@ object AudioPreferencesScreen : ScrollableSettingsScreen {
               )
 
               PreferenceDivider()
+              val skipSilence by preferences.skipSilence.collectAsState()
+              SwitchPreference(
+                modifier = Modifier.settingsSearchTarget(R.string.pref_audio_skip_silence_title),
+                value = skipSilence,
+                enabled = "af" !in configOwnedOptions,
+                onValueChange = { preferences.skipSilence.set(it) },
+                title = { Text(stringResource(R.string.pref_audio_skip_silence_title)) },
+                summary = {
+                  Text(
+                    stringResource(R.string.pref_audio_skip_silence_summary),
+                    color = MaterialTheme.colorScheme.outline,
+                  )
+                },
+              )
+
+              PreferenceDivider()
               val drcEnabled by preferences.drcEnabled.collectAsState()
               SwitchPreference(
                 modifier = Modifier.settingsSearchTarget(R.string.pref_audio_drc_title),
@@ -662,6 +693,79 @@ object AudioPreferencesScreen : ScrollableSettingsScreen {
               )
 
               PreferenceDivider()
+              val nightMode by preferences.nightMode.collectAsState()
+              ListPreference(
+                modifier = Modifier.settingsSearchTarget(R.string.pref_audio_night_mode),
+                value = nightMode,
+                onValueChange = { preferences.nightMode.set(it) },
+                values = AudioNightMode.entries,
+                enabled = "af" !in configOwnedOptions,
+                valueToText = { AnnotatedString(resources.getString(it.title)) },
+                title = { Text(stringResource(R.string.pref_audio_night_mode)) },
+                summary = {
+                  Text(
+                    stringResource(nightMode.title),
+                    color = MaterialTheme.colorScheme.outline,
+                  )
+                },
+              )
+
+              PreferenceDivider()
+              val amplificationDb by preferences.amplificationDb.collectAsState()
+              ExpressivePreferenceItem {
+                SliderPreference(
+                  modifier = Modifier.settingsSearchTarget(R.string.pref_audio_amplification),
+                  value = amplificationDb.toFloat(),
+                  enabled = "af" !in configOwnedOptions,
+                  onValueChange = { preferences.amplificationDb.set(it.roundToInt().coerceIn(0, 12)) },
+                  title = { Text(stringResource(R.string.pref_audio_amplification)) },
+                  valueRange = 0f..12f,
+                  valueSteps = 11,
+                  summary = {
+                    Text(
+                      if (amplificationDb == 0) {
+                        stringResource(R.string.generic_disabled)
+                      } else {
+                        stringResource(R.string.pref_audio_amplification_value, amplificationDb.toString())
+                      },
+                      color = MaterialTheme.colorScheme.outline,
+                    )
+                  },
+                  onSliderValueChange = { preferences.amplificationDb.set(it.roundToInt().coerceIn(0, 12)) },
+                  sliderValue = amplificationDb.toFloat(),
+                )
+              }
+
+              PreferenceDivider()
+              val centerMixDb by preferences.centerMixDb.collectAsState()
+              ExpressivePreferenceItem {
+                SliderPreference(
+                  modifier = Modifier.settingsSearchTarget(R.string.pref_audio_center_mix),
+                  value = centerMixDb.toFloat(),
+                  enabled = "af" !in configOwnedOptions,
+                  onValueChange = { preferences.centerMixDb.set(it.roundToInt().coerceIn(-12, 12)) },
+                  title = { Text(stringResource(R.string.pref_audio_center_mix)) },
+                  valueRange = -12f..12f,
+                  valueSteps = 24,
+                  summary = {
+                    Text(
+                      if (centerMixDb == 0) {
+                        stringResource(R.string.generic_default)
+                      } else {
+                        stringResource(
+                          R.string.pref_audio_center_mix_value,
+                          "${if (centerMixDb > 0) "+" else ""}$centerMixDb",
+                        )
+                      },
+                      color = MaterialTheme.colorScheme.outline,
+                    )
+                  },
+                  onSliderValueChange = { preferences.centerMixDb.set(it.roundToInt().coerceIn(-12, 12)) },
+                  sliderValue = centerMixDb.toFloat(),
+                )
+              }
+
+              PreferenceDivider()
               val ignoreAudioFocus by preferences.ignoreAudioFocus.collectAsState()
               SwitchPreference(
                 modifier = Modifier.settingsSearchTarget(R.string.pref_ignore_audio_focus_title),
@@ -671,6 +775,21 @@ object AudioPreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     stringResource(R.string.pref_ignore_audio_focus_summary),
+                    color = MaterialTheme.colorScheme.outline,
+                  )
+                },
+              )
+
+              PreferenceDivider()
+              val keepAudioOnTaskRemoved by preferences.keepAudioOnTaskRemoved.collectAsState()
+              SwitchPreference(
+                modifier = Modifier.settingsSearchTarget(R.string.pref_audio_keep_on_task_removed_title),
+                value = keepAudioOnTaskRemoved,
+                onValueChange = preferences.keepAudioOnTaskRemoved::set,
+                title = { Text(stringResource(R.string.pref_audio_keep_on_task_removed_title)) },
+                summary = {
+                  Text(
+                    stringResource(R.string.pref_audio_keep_on_task_removed_summary),
                     color = MaterialTheme.colorScheme.outline,
                   )
                 },
@@ -694,6 +813,32 @@ object AudioPreferencesScreen : ScrollableSettingsScreen {
                   )
                 },
               )
+
+              PreferenceDivider()
+              val crossfadeSeconds by preferences.crossfadeSeconds.collectAsState()
+              ExpressivePreferenceItem {
+                SliderPreference(
+                  modifier = Modifier.settingsSearchTarget(R.string.pref_audio_crossfade_title),
+                  value = crossfadeSeconds.toFloat(),
+                  enabled = "audio-crossfade" !in configOwnedOptions,
+                  onValueChange = { preferences.crossfadeSeconds.set(it.roundToInt()) },
+                  title = { Text(stringResource(R.string.pref_audio_crossfade_title)) },
+                  valueRange = 0f..AudioPreferences.MAX_CROSSFADE_SECONDS.toFloat(),
+                  valueSteps = AudioPreferences.MAX_CROSSFADE_SECONDS - 1,
+                  summary = {
+                    Text(
+                      if (crossfadeSeconds == 0) {
+                        stringResource(R.string.generic_disabled)
+                      } else {
+                        stringResource(R.string.pref_audio_crossfade_value, crossfadeSeconds)
+                      },
+                      color = MaterialTheme.colorScheme.outline,
+                    )
+                  },
+                  onSliderValueChange = { preferences.crossfadeSeconds.set(it.roundToInt()) },
+                  sliderValue = crossfadeSeconds.toFloat(),
+                )
+              }
 
               PreferenceDivider()
               val audioChannel by preferences.audioChannels.collectAsState()

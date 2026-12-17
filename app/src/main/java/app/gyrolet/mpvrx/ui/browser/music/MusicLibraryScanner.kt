@@ -243,7 +243,7 @@ object MusicLibraryScanner {
 
       if (pendingFileTags.isNotEmpty()) {
         currentCoroutineContext().ensureActive()
-        onSongsIndexed?.invoke(songs.toList())
+        onSongsIndexed?.invoke(SongMetadataAutofill.applySaved(context, songs.toList()))
         var probedSinceSave = 0
         for (pending in pendingFileTags) {
           currentCoroutineContext().ensureActive()
@@ -303,7 +303,7 @@ object MusicLibraryScanner {
         saveFileTagCache(context)
       }
 
-      songs
+      SongMetadataAutofill.applySaved(context, songs)
     }
 
   private fun ensureFileTagCacheLoaded(context: Context) {
@@ -413,6 +413,7 @@ object MusicLibraryScanner {
     val retriever = MediaMetadataRetriever()
     return try {
       retriever.setDataSource(context, song.uri)
+
       fun clean(key: Int): String? =
         retriever
           .extractMetadata(key)

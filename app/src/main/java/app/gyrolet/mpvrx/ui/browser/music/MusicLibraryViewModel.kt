@@ -11,7 +11,6 @@ import androidx.lifecycle.viewModelScope
 import app.gyrolet.mpvrx.database.entities.PlaylistEntity
 import app.gyrolet.mpvrx.database.repository.PlaylistRepository
 import app.gyrolet.mpvrx.ui.player.PlaybackItem
-import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.PlayerActivity
 import app.gyrolet.mpvrx.ui.player.PreparedPlaybackLaunchStore
 import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
@@ -28,7 +27,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +34,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MusicLibraryViewModel :
@@ -98,7 +97,7 @@ class MusicLibraryViewModel :
       playlistRepository.observeAllPlaylists(isAudio = true),
       sortOrder,
     ) { items, order ->
-      val sorted = items.sortedBy { it.name.lowercase() }
+      val sorted = items.sortedByLowercase { it.name }
       if (order == MusicSortOrder.DESCENDING) sorted.reversed() else sorted
     }.flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -122,14 +121,8 @@ class MusicLibraryViewModel :
 
   val recentlyPlayedFilePath: StateFlow<String?> =
     RecentlyPlayedOps
-      .observeLastPlayedPath()
+      .observeLastPlayedPath(_songs, MusicSong::path, MusicSong::uri)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-  val isPlaybackActive: StateFlow<Boolean> =
-    PlaybackSession.state
-      .map { session -> session.currentItem != null }
-      .distinctUntilChanged()
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   init {
     viewModelScope.launch {
@@ -167,23 +160,18 @@ class MusicLibraryViewModel :
     ) { songList, query, field, order ->
       var result = songList
       if (query.isNotBlank()) {
-        val q = query.trim().lowercase()
-        result =
-          result.filter {
-            it.title.lowercase().contains(q) ||
-              it.artist.lowercase().contains(q) ||
-              it.album.lowercase().contains(q)
-          }
+        val tokens = searchTokens(query)
+        result = result.filter { matchesSearchTokens(tokens, it.title, it.artist, it.album) }
       }
       val sorted =
         when (field) {
-          MusicSortField.TITLE -> result.sortedBy { it.title.lowercase() }
-          MusicSortField.ARTIST -> result.sortedBy { it.artist.lowercase() }
-          MusicSortField.ALBUM -> result.sortedBy { it.album.lowercase() }
+          MusicSortField.TITLE -> result.sortedByLowercase { it.title }
+          MusicSortField.ARTIST -> result.sortedByLowercase { it.artist }
+          MusicSortField.ALBUM -> result.sortedByLowercase { it.album }
           MusicSortField.DURATION -> result.sortedBy { it.durationMs }
           MusicSortField.DATE_ADDED -> result.sortedBy { it.dateAdded }
           MusicSortField.YEAR -> result.sortedBy { it.year }
-          MusicSortField.TRACK_COUNT -> result.sortedBy { it.title.lowercase() }
+          MusicSortField.TRACK_COUNT -> result.sortedByLowercase { it.title }
         }
       if (order == MusicSortOrder.DESCENDING) sorted.reversed() else sorted
     }.flowOn(Dispatchers.Default)
@@ -198,19 +186,16 @@ class MusicLibraryViewModel :
     ) { albumList, query, field, order ->
       var result = albumList
       if (query.isNotBlank()) {
-        val q = query.trim().lowercase()
-        result =
-          result.filter {
-            it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
-          }
+        val tokens = searchTokens(query)
+        result = result.filter { matchesSearchTokens(tokens, it.title, it.artist) }
       }
       val sorted =
         when (field) {
-          MusicSortField.TITLE, MusicSortField.ALBUM -> result.sortedBy { it.title.lowercase() }
-          MusicSortField.ARTIST -> result.sortedBy { it.artist.lowercase() }
+          MusicSortField.TITLE, MusicSortField.ALBUM -> result.sortedByLowercase { it.title }
+          MusicSortField.ARTIST -> result.sortedByLowercase { it.artist }
           MusicSortField.TRACK_COUNT -> result.sortedBy { it.songCount }
           MusicSortField.YEAR -> result.sortedBy { it.year }
-          else -> result.sortedBy { it.title.lowercase() }
+          else -> result.sortedByLowercase { it.title }
         }
       if (order == MusicSortOrder.DESCENDING) sorted.reversed() else sorted
     }.flowOn(Dispatchers.Default)
@@ -225,13 +210,13 @@ class MusicLibraryViewModel :
     ) { artistList, query, field, order ->
       var result = artistList
       if (query.isNotBlank()) {
-        val q = query.trim().lowercase()
-        result = result.filter { it.name.lowercase().contains(q) }
+        val tokens = searchTokens(query)
+        result = result.filter { matchesSearchTokens(tokens, it.name) }
       }
       val sorted =
         when (field) {
           MusicSortField.TRACK_COUNT -> result.sortedBy { it.songCount }
-          else -> result.sortedBy { it.name.lowercase() }
+          else -> result.sortedByLowercase { it.name }
         }
       if (order == MusicSortOrder.DESCENDING) sorted.reversed() else sorted
     }.flowOn(Dispatchers.Default)
@@ -325,7 +310,7 @@ class MusicLibraryViewModel :
           albumArtUri = firstSong.albumArtUri,
           artworkSong = firstSong,
         )
-      }.sortedBy { it.title.lowercase() }
+      }.sortedByLowercase { it.title }
 
   private fun buildArtists(songs: List<MusicSong>): List<MusicArtist> =
     songs
@@ -338,11 +323,28 @@ class MusicLibraryViewModel :
           songCount = artistSongs.size,
           albumCount = artistSongs.mapNotNull { it.albumKey }.distinct().size,
         )
-      }.sortedBy { it.name.lowercase() }
+      }.sortedByLowercase { it.name }
 
   fun scanLibrary(context: Context? = null) {
     viewModelScope.launch {
       refreshLibrary(context ?: this@MusicLibraryViewModel.context)
+    }
+  }
+
+  internal suspend fun saveSongMetadata(
+    song: MusicSong,
+    match: SongMetadataMatch,
+  ) {
+    refreshMutex.withLock {
+      val songs = allSongsState.value
+      val current =
+        songs.firstOrNull { it.uri == song.uri && it.size == song.size && it.dateModified == song.dateModified }
+          ?: throw IOException("The selected song changed")
+      val filled = match.fillMissing(current)
+      if (filled == current) throw IOException("The selected song has no remaining fields to fill")
+      withContext(Dispatchers.IO) { SongMetadataAutofill.save(context, filled) }
+      allSongsState.value = songs.map { if (it.uri == current.uri) filled else it }
+      applyFilters()
     }
   }
 
@@ -522,4 +524,27 @@ class MusicLibraryViewModel :
     refreshLibrary(context)
     return result
   }
+}
+
+/**
+ * [sortedBy] a lowercase key, computing each key once. Lowercasing inside the comparator allocated
+ * two strings per comparison, about 2 n log n of them on every search keystroke or library refresh.
+ * Both sorts are stable, so the order is the same.
+ */
+private inline fun <T> List<T>.sortedByLowercase(crossinline key: (T) -> String): List<T> =
+  map { it to key(it).lowercase() }.sortedBy { it.second }.map { it.first }
+
+/** Splits a search query into its whitespace-separated keywords, lowercased for matching. */
+private fun searchTokens(query: String): List<String> =
+  query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+/**
+ * Keyword search: every token must appear somewhere in [fields], in any order and with words
+ * skipped in between. A single token behaves exactly like the previous whole-phrase `contains`
+ * search. The fields are joined with a space first, so a token can match in any field but never
+ * accidentally span two fields.
+ */
+private fun matchesSearchTokens(tokens: List<String>, vararg fields: String): Boolean {
+  val haystack = fields.joinToString(" ").lowercase()
+  return tokens.all { haystack.contains(it) }
 }

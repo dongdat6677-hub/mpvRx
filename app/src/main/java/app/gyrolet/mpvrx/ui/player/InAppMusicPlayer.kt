@@ -510,7 +510,10 @@ fun InAppMusicPlayerSheet(
     !isTelevision &&
       serviceOwnsPlayback &&
       currentItem != null &&
-      currentItem.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO &&
+      (
+        currentItem.declaredMediaKind() != DeclaredPlaybackMediaKind.VIDEO ||
+          MediaPlaybackService.playsAsAudio(currentItem)
+      ) &&
       sessionState.phase in ShowablePhases
   state.reduceMotion = AppMotion.shouldReduceMotion()
   SideEffect { state.isAvailable = canShow }
@@ -766,6 +769,10 @@ private class InAppMusicPlayerHost(
     to: Int,
   ) {
     if (from != to) PlaybackSession.moveQueueItem(from, to)
+  }
+
+  override fun removeQueueItem(index: Int) {
+    MediaPlaybackService.removeQueueItemFromApp(index)
   }
 
   override fun hasNextQueueItem(): Boolean = PlaybackSession.hasNext()

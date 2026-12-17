@@ -125,6 +125,7 @@ import app.gyrolet.mpvrx.ui.securefolder.SecureFolderGateScreen
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.tv.focusableWhen
 import app.gyrolet.mpvrx.ui.tv.isTelevision
+import app.gyrolet.mpvrx.ui.utils.BottomOverlayAwareScreen
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.calculateResponsiveGridSpans
 import app.gyrolet.mpvrx.ui.utils.navigateTo
@@ -172,7 +173,7 @@ object FileSystemBrowserRootScreen : app.gyrolet.mpvrx.presentation.Screen {
 @Serializable
 data class FileSystemDirectoryScreen(
   val path: String,
-) : app.gyrolet.mpvrx.presentation.Screen {
+) : BottomOverlayAwareScreen {
   @OptIn(ExperimentalPermissionsApi::class)
   @Composable
   override fun Content() {
@@ -287,7 +288,8 @@ fun FileSystemBrowserScreen(path: String? = null) {
   // Animation duration for responsive slide animations
   val animationDuration = 200
 
-  val videos = items.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+  val videos =
+    remember(items) { items.filterIsInstance<FileSystemItem.VideoFile>().map { it.video } }
 
   val selectionManager =
     rememberSelectionManager(
@@ -311,9 +313,14 @@ fun FileSystemBrowserScreen(path: String? = null) {
       onOperationComplete = { viewModel.refreshAfterOperation() },
     )
 
-  val selectedItems = selectionManager.getSelectedItems()
-  val selectedFolders = selectedItems.filterIsInstance<FileSystemItem.Folder>()
-  val selectedVideos = selectedItems.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+  val selectedItems =
+    remember(selectionManager.state, items) { selectionManager.getSelectedItems() }
+  val selectedFolders =
+    remember(selectedItems) { selectedItems.filterIsInstance<FileSystemItem.Folder>() }
+  val selectedVideos =
+    remember(selectedItems) {
+      selectedItems.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+    }
   val isInSelectionMode = selectionManager.isInSelectionMode
   val selectedCount = selectionManager.selectedCount
   val totalCount = items.size
@@ -410,12 +417,13 @@ fun FileSystemBrowserScreen(path: String? = null) {
       contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
       uri?.let {
-        runCatching {
-          context.contentResolver.takePersistableUriPermission(
-            it,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-          )
-        }
+        val _ =
+          runCatching {
+            context.contentResolver.takePersistableUriPermission(
+              it,
+              Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+          }
         MediaUtils.playFile(it.toString(), context, "open_file")
       }
     }
@@ -427,12 +435,13 @@ fun FileSystemBrowserScreen(path: String? = null) {
     ) { uri ->
       if (uri == null || operationType.value == null) return@rememberLauncherForActivityResult
 
-      runCatching {
-        context.contentResolver.takePersistableUriPermission(
-          uri,
-          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-        )
-      }
+      val _ =
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+          )
+        }
 
       coroutineScope.launch {
         val op = operationType.value
@@ -750,7 +759,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
                       coroutineScope.launch {
                         val lastPlayed =
                           app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
-                            .getLastPlayedEntity()
+                            .getLastPlayedEntity(audio = false)
                         if (lastPlayed != null) {
                           MediaUtils.playFile(
                             source = lastPlayed.filePath,
@@ -760,6 +769,8 @@ fun FileSystemBrowserScreen(path: String? = null) {
                               lastPlayed.videoTitle?.takeIf { it.isNotBlank() }
                                 ?: lastPlayed.fileName.takeIf { it.isNotBlank() },
                           )
+                        } else {
+                          RecentlyPlayedOps.showNothingToResume(audio = false)
                         }
                       }
                     } else {
@@ -809,9 +820,11 @@ fun FileSystemBrowserScreen(path: String? = null) {
                   coroutineScope.launch {
                     val lastPlayed =
                       app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
-                        .getLastPlayedEntity()
+                        .getLastPlayedEntity(audio = false)
                     if (lastPlayed != null) {
                       MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                    } else {
+                      RecentlyPlayedOps.showNothingToResume(audio = false)
                     }
                   }
                 },
@@ -1583,9 +1596,9 @@ private fun FileSystemBrowserContent(
   val thumbWidthPx = with(density) { thumbWidthDp.roundToPx() }
   val thumbHeightPx = ((thumbWidthPx.toFloat() / aspect).toInt())
 
-  val folders = items.filterIsInstance<FileSystemItem.Folder>()
-  val videoFiles = items.filterIsInstance<FileSystemItem.VideoFile>()
-  val videos = videoFiles.map { it.video }
+  val folders = remember(items) { items.filterIsInstance<FileSystemItem.Folder>() }
+  val videoFiles = remember(items) { items.filterIsInstance<FileSystemItem.VideoFile>() }
+  val videos = remember(videoFiles) { videoFiles.map { it.video } }
 
   // Create a unique folderId based on the current directories
   val folderId =

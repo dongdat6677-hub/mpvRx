@@ -15,9 +15,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.format.Formatter
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -79,7 +77,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
@@ -91,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -111,6 +109,7 @@ import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.DarkMode
 import app.gyrolet.mpvrx.ui.theme.MpvrxTheme
+import app.gyrolet.mpvrx.utils.enableEdgeToEdgeCompat
 import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
 import app.gyrolet.mpvrx.utils.clipboard.SafeClipboard
 import app.gyrolet.mpvrx.utils.logging.Log
@@ -138,6 +137,9 @@ private val LocalValueDetailRequest =
     error("No value-detail dialog host")
   }
 
+private val ChapterLanguageTag = Regex("^[a-z]{2,3}:")
+private val ChapterLanguageTaggedName = Regex("^[a-z]{2,3}:.*")
+
 class MediaInfoActivity : AppCompatActivity() {
   private val appearancePreferences by inject<AppearancePreferences>()
 
@@ -149,12 +151,7 @@ class MediaInfoActivity : AppCompatActivity() {
       val isSystemInDarkTheme = isSystemInDarkTheme()
       val isDarkMode = dark == DarkMode.Dark || (dark == DarkMode.System && isSystemInDarkTheme)
 
-      enableEdgeToEdge(
-        SystemBarStyle.auto(
-          lightScrim = Color.White.toArgb(),
-          darkScrim = Color.Transparent.toArgb(),
-        ) { isDarkMode },
-      )
+      enableEdgeToEdgeCompat(isDarkMode)
 
       MpvrxTheme {
         Surface {
@@ -631,6 +628,8 @@ internal object MediaInfoDetails {
     // Artwork discovery can add a tab after the report is already visible.
     var requestedTab by rememberSaveable(fileUri, fileName) { mutableStateOf(InfoTab.OVERVIEW) }
     val selectedTab = requestedTab.takeIf { it in availableTabs } ?: InfoTab.OVERVIEW
+    // Let the gap scroll away so content clips at the sheet's header divider.
+    val contentTopPadding = if (inPlayer) 8.dp else 0.dp
 
     Column(
       modifier =
@@ -659,14 +658,16 @@ internal object MediaInfoDetails {
               filePath,
               fileHistory,
               playbackSnapshot,
+              topPadding = contentTopPadding,
             )
-          InfoTab.VIDEO -> StreamTabContent(videoSections, "Video Stream")
-          InfoTab.AUDIO -> StreamTabContent(audioSections, "Audio Stream")
-          InfoTab.SUBTITLES -> StreamTabContent(subtitleSections, "Subtitle Track")
+          InfoTab.VIDEO -> StreamTabContent(videoSections, "Video Stream", contentTopPadding)
+          InfoTab.AUDIO -> StreamTabContent(audioSections, "Audio Stream", contentTopPadding)
+          InfoTab.SUBTITLES -> StreamTabContent(subtitleSections, "Subtitle Track", contentTopPadding)
           InfoTab.IMAGE ->
             StreamTabContent(
               displayedImageSections,
               "Image",
+              topPadding = contentTopPadding,
               header =
                 if (currentArtwork != null) {
                   {
@@ -679,9 +680,9 @@ internal object MediaInfoDetails {
                   null
                 },
             )
-          InfoTab.CHAPTERS -> ChaptersTabContent(menuSections)
-          InfoTab.OTHER -> OtherTabContent(otherSections, attachmentNames)
-          InfoTab.RAW -> RawTabContent(fullMediaInfoText, sectionCount = sections.size)
+          InfoTab.CHAPTERS -> ChaptersTabContent(menuSections, contentTopPadding)
+          InfoTab.OTHER -> OtherTabContent(otherSections, attachmentNames, contentTopPadding)
+          InfoTab.RAW -> RawTabContent(fullMediaInfoText, sectionCount = sections.size, topPadding = contentTopPadding)
         }
       }
 
@@ -844,6 +845,7 @@ internal object MediaInfoDetails {
     filePath: String?,
     fileHistory: List<Pair<String, String>>,
     playbackSnapshot: Boolean,
+    topPadding: Dp,
   ) {
     // Quick Stat values
     val primaryVideo = mediaInfo.videoStreams.firstOrNull()
@@ -915,7 +917,7 @@ internal object MediaInfoDetails {
         Modifier
           .fillMaxSize()
           .verticalScroll(rememberScrollState())
-          .padding(bottom = 24.dp),
+          .padding(top = topPadding, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       ExpressiveInfoCard(
@@ -1432,6 +1434,7 @@ internal object MediaInfoDetails {
   private fun StreamTabContent(
     sections: List<InfoSection>,
     streamTypeLabel: String,
+    topPadding: Dp,
     header: (@Composable () -> Unit)? = null,
   ) {
     Column(
@@ -1439,7 +1442,7 @@ internal object MediaInfoDetails {
         Modifier
           .fillMaxSize()
           .verticalScroll(rememberScrollState())
-          .padding(bottom = 24.dp),
+          .padding(top = topPadding, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       header?.invoke()
@@ -1492,7 +1495,10 @@ internal object MediaInfoDetails {
   }
 
   @Composable
-  private fun ChaptersTabContent(sections: List<InfoSection>) {
+  private fun ChaptersTabContent(
+    sections: List<InfoSection>,
+    topPadding: Dp,
+  ) {
     val menuSection = sections.firstOrNull() ?: return
 
     Column(
@@ -1500,7 +1506,7 @@ internal object MediaInfoDetails {
         Modifier
           .fillMaxSize()
           .verticalScroll(rememberScrollState())
-          .padding(bottom = 24.dp),
+          .padding(top = topPadding, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       ExpressiveInfoCard(
@@ -1534,9 +1540,8 @@ internal object MediaInfoDetails {
                   .trimStart()
                   .let { s ->
                     // Strip "en:" / "und:" / "jpn:" etc. language tag if present at start
-                    val langTagRegex = Regex("^[a-z]{2,3}:")
-                    if (s.matches(Regex("^[a-z]{2,3}:.*"))) {
-                      s.replaceFirst(langTagRegex, "").trimStart()
+                    if (s.matches(ChapterLanguageTaggedName)) {
+                      s.replaceFirst(ChapterLanguageTag, "").trimStart()
                     } else {
                       s
                     }
@@ -1730,13 +1735,14 @@ internal object MediaInfoDetails {
   private fun OtherTabContent(
     sections: List<InfoSection>,
     attachments: List<String>,
+    topPadding: Dp,
   ) {
     Column(
       modifier =
         Modifier
           .fillMaxSize()
           .verticalScroll(rememberScrollState())
-          .padding(bottom = 24.dp),
+          .padding(top = topPadding, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       if (attachments.isNotEmpty()) {
@@ -1797,6 +1803,7 @@ internal object MediaInfoDetails {
   private fun RawTabContent(
     rawText: String,
     sectionCount: Int,
+    topPadding: Dp,
   ) {
     val context = LocalContext.current
     val lines = remember(rawText) { rawText.lines() }
@@ -1809,7 +1816,7 @@ internal object MediaInfoDetails {
             .fillMaxSize()
             .clip(MaterialTheme.shapes.extraLarge)
             .background(colors.surfaceContainerLow),
-        contentPadding = PaddingValues(bottom = 8.dp),
+        contentPadding = PaddingValues(top = topPadding, bottom = 8.dp),
       ) {
         item(contentType = "summary") {
           DisableSelection {

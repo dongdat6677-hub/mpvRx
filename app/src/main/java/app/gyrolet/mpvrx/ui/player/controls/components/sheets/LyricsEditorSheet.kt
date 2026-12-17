@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -57,10 +60,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.data.lyrics.providers.TtmlLyrics
+import app.gyrolet.mpvrx.data.lyrics.providers.lyricsFromSynced
 import app.gyrolet.mpvrx.domain.lyrics.LyricsDraft
 import app.gyrolet.mpvrx.domain.lyrics.LyricsDraftError
 import app.gyrolet.mpvrx.domain.lyrics.LyricsSourceType
 import app.gyrolet.mpvrx.presentation.components.AppAlertDialog
+import app.gyrolet.mpvrx.presentation.components.rememberTextFieldStateForValue
 import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem
@@ -180,7 +186,7 @@ fun LyricsEditorSheet(
   var optionsExpanded by remember { mutableStateOf(false) }
   val editState by viewModel.lyricsEditUiState.collectAsState()
   val playback by PlaybackSession.state.collectAsStateWithLifecycle()
-  val rawPosition by viewModel.precisePosition.collectAsStateWithLifecycle()
+  val rawPosition = viewModel.precisePosition.collectAsStateWithLifecycle()
   val paused by PlaybackSession.propBoolean["pause"].collectAsState()
   val speed by PlaybackSession.propFloat["speed"].collectAsState()
   val seekable by PlaybackSession.propBoolean["seekable"].collectAsState()
@@ -192,16 +198,22 @@ fun LyricsEditorSheet(
   val changed = remember(draft, initialDraft) { !draft.hasSameContent(initialDraft) }
   val sameTrack = viewModel.isLyricsEditTrackCurrent(target)
   val playbackReady = playback.phase in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND)
-  val canTime = sameTrack && playbackReady && rawPosition.isFinite() && !editState.isSaving
-  val positionMs by rememberSmoothedPositionMs(
-    rawPositionMs = if (rawPosition.isFinite()) (rawPosition * 1000.0).roundToLong().coerceAtLeast(0) else 0,
-    isPlaying = paused == false && playbackReady,
-    speed = speed ?: 1f,
-  )
+  val positionFinite by remember(rawPosition) { derivedStateOf { rawPosition.value.isFinite() } }
+  val canTime = sameTrack && playbackReady && positionFinite && !editState.isSaving
+  val positionMs =
+    rememberSmoothedPositionMs(
+      rawPositionMs = {
+        val seconds = rawPosition.value
+        if (seconds.isFinite()) (seconds * 1000.0).roundToLong().coerceAtLeast(0) else 0
+      },
+      isPlaying = paused == false && playbackReady,
+      speed = speed ?: 1f,
+    )
   val singingLine by remember(draft, sameTrack) {
     derivedStateOf {
       if (sameTrack) {
-        draft.lines.indexOfLast { line -> line.timeMs?.let { it <= positionMs } == true }
+        val position = positionMs.value
+        draft.lines.indexOfLast { line -> line.timeMs?.let { it <= position } == true }
       } else {
         -1
       }
@@ -327,6 +339,11 @@ fun LyricsEditorSheet(
           val lineInteraction = remember { MutableInteractionSource() }
           val linePressed by lineInteraction.collectIsPressedAsState()
           val lineLabel = stringResource(R.string.lyrics_editor_line, index + 1)
+          val lineTextFieldState =
+            rememberTextFieldStateForValue(line.text) { text ->
+              viewModel.lyricsEditDraft.update { it.editText(index, text) }
+              validationError = null
+            }
           Surface(
             onClick = { selected = index },
             enabled = !editState.isSaving,
@@ -395,13 +412,14 @@ fun LyricsEditorSheet(
                 )
               }
               BasicTextField(
-                value = line.text,
-                onValueChange = { text ->
-                  viewModel.lyricsEditDraft.update { it.editText(index, text) }
-                  validationError = null
-                },
+                state = lineTextFieldState,
                 enabled = !editState.isSaving,
-                maxLines = if (selected == index) 4 else 2,
+                lineLimits =
+                  if (selected == index) {
+                    TextFieldLineLimits.MultiLine(1, 4)
+                  } else {
+                    TextFieldLineLimits.MultiLine(1, 2)
+                  },
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 textStyle =
                   MaterialTheme.typography.bodyLarge.copy(
@@ -420,7 +438,7 @@ fun LyricsEditorSheet(
                     .padding(horizontal = 8.dp, vertical = 12.dp)
                     .onFocusChanged { if (it.isFocused) selected = index }
                     .semantics { contentDescription = lineLabel },
-                decorationBox = { field ->
+                decorator = TextFieldDecorator { field ->
                   Box {
                     if (line.text.isEmpty()) {
                       Text(
@@ -516,10 +534,7 @@ fun LyricsEditorSheet(
               contentDescription = stringResource(if (paused == false) R.string.audiobook_pause else R.string.ui_play),
             )
           }
-          Text(
-            LyricsDraft.formatTime(positionMs.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()),
-            style = MaterialTheme.typography.titleMedium,
-          )
+          LyricsEditorPositionText(positionMs)
           Spacer(Modifier.weight(1f))
           IconButton(
             enabled = !editState.isSaving,
@@ -572,7 +587,7 @@ fun LyricsEditorSheet(
             enabled = canTime,
             onClick = {
               if (viewModel.isLyricsEditTrackCurrent(target)) {
-                val time = ((positionMs + 5) / 10 * 10).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+                val time = ((positionMs.value + 5) / 10 * 10).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
                 viewModel.lyricsEditDraft.update { it.setTime(selected, time) }
                 if (selected < viewModel.lyricsEditDraft.value.lines.lastIndex) selected++
                 validationError = null
@@ -680,11 +695,11 @@ fun LyricsEditorSheet(
       title = { Text(stringResource(R.string.lyrics_editor_paste)) },
       text = {
         OutlinedTextField(
-          value = pasteText,
-          onValueChange = {
-            viewModel.lyricsEditPasteText.value = it
-            pasteError = false
-          },
+          state =
+            rememberTextFieldStateForValue(pasteText) {
+              viewModel.lyricsEditPasteText.value = it
+              pasteError = false
+            },
           modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
           label = { Text(stringResource(R.string.lyrics_editor_paste_hint)) },
           isError = pasteError,
@@ -699,8 +714,16 @@ fun LyricsEditorSheet(
       confirmButton = {
         AppDialogTextButton(
           onClick = {
-            val imported = LyricsUtils.parseLyrics(pasteText, LyricsSourceType.LOCAL)
-            if (!imported.isValid()) {
+            // A pasted TTML document keeps its word timings instead of importing as raw XML text.
+            val imported =
+              if (TtmlLyrics.looksLike(pasteText)) {
+                TtmlLyrics.parse(pasteText)?.let { lines ->
+                  lyricsFromSynced(lines, sourceType = LyricsSourceType.LOCAL, areFromRemote = false)
+                }
+              } else {
+                LyricsUtils.parseLyrics(pasteText, LyricsSourceType.LOCAL)
+              }
+            if (imported == null || !imported.isValid()) {
               pasteError = true
             } else {
               viewModel.lyricsEditDraft.value = LyricsDraft.from(imported)
@@ -720,16 +743,16 @@ fun LyricsEditorSheet(
       title = { Text(stringResource(R.string.lyrics_editor_edit_time)) },
       text = {
         OutlinedTextField(
-          value = timeText,
-          onValueChange = {
-            if (it.length <= 64) {
-              timeText = it
-              timeError = false
-            } else {
-              timeError = true
-            }
-          },
-          singleLine = true,
+          state =
+            rememberTextFieldStateForValue(timeText) {
+              if (it.length <= 64) {
+                timeText = it
+                timeError = false
+              } else {
+                timeError = true
+              }
+            },
+          lineLimits = TextFieldLineLimits.SingleLine,
           label = { Text(stringResource(R.string.lyrics_editor_time_hint)) },
           isError = timeError,
           supportingText = { if (timeError) Text(stringResource(R.string.lyrics_editor_time_invalid)) },
@@ -754,6 +777,15 @@ fun LyricsEditorSheet(
       },
     )
   }
+}
+
+/** Ticks every frame during playback, so only this text recomposes rather than the whole editor. */
+@Composable
+private fun LyricsEditorPositionText(positionMs: State<Long>) {
+  Text(
+    LyricsDraft.formatTime(positionMs.value.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()),
+    style = MaterialTheme.typography.titleMedium,
+  )
 }
 
 @androidx.annotation.StringRes

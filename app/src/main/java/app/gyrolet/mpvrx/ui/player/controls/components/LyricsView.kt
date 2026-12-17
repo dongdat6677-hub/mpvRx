@@ -23,8 +23,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,20 +62,24 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -82,6 +88,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.gyrolet.mpvrx.R
@@ -112,6 +119,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import kotlin.math.abs
 import kotlin.math.exp
@@ -121,6 +129,7 @@ import kotlin.math.roundToLong
 private const val BACKING_LEAD_IN_MS = 120L
 private const val BACKING_TAIL_MS = 350L
 private const val LEAD_DONE_GRACE_MS = 150L
+private const val INSTRUMENTAL_DOT_STEP_MS = 350L
 
 @Composable
 fun LyricsView(
@@ -130,14 +139,19 @@ fun LyricsView(
   isLyricsFullscreen: Boolean = false,
   onTap: (() -> Unit)? = null,
   onOpenTranslateSheet: (() -> Unit)? = null,
+  onToggleLyricsFullscreen: (() -> Unit)? = null,
 ) {
   val audioPreferences = koinInject<AudioPreferences>()
   val translationDisplayMode by audioPreferences.lyricsTranslationDisplayMode.collectAsState()
   val state by viewModel.lyricsUiState.collectAsState()
   val playbackState by PlaybackSession.state.collectAsState()
   val isAudiobook = playbackState.currentItem?.audiobook != null
-  val precisePosition by viewModel.precisePosition.collectAsState()
+  val precisePosition = viewModel.precisePosition.collectAsState()
   val listState = rememberLazyListState()
+  val coroutineScope = rememberCoroutineScope()
+  // The sync (timer) control expands across the footer; while it is open the
+  // jump-back chip stays hidden so the two never overlap.
+  var isSyncExpanded by rememberSaveable { mutableStateOf(false) }
   val density = LocalDensity.current
   var lyricsViewportPx by remember { mutableIntStateOf(0) }
   // When a sheet-level callback is provided the translate dialog is shown at the top-level
@@ -146,24 +160,56 @@ fun LyricsView(
   var showTranslateDialogLocal by remember { mutableStateOf(false) }
   val openTranslateSheet: () -> Unit = onOpenTranslateSheet ?: { showTranslateDialogLocal = true }
 
-  val currentPosMs =
-    remember(precisePosition, state.syncOffsetMs) {
-      (precisePosition * 1000).toLong() + state.syncOffsetMs
-    }
   val paused by PlaybackSession.propBoolean["pause"].collectAsState()
   val playbackSpeed by PlaybackSession.propFloat["speed"].collectAsState()
+  val syncOffsetMs = state.syncOffsetMs
   // Position polls arrive every 50-500ms; per-letter animation needs a per-frame clock.
-  val smoothPositionMs = rememberSmoothedPositionMs(currentPosMs, paused == false, playbackSpeed ?: 1f)
+  val smoothPositionMs =
+    rememberSmoothedPositionMs(
+      rawPositionMs = { (precisePosition.value * 1000).toLong() + syncOffsetMs },
+      isPlaying = paused == false,
+      speed = playbackSpeed ?: 1f,
+      syncOffsetMs = syncOffsetMs,
+    )
+  val activeLineIndex by remember(state.lyrics, smoothPositionMs) {
+    derivedStateOf {
+      val synced = state.lyrics?.synced
+      if (synced.isNullOrEmpty()) {
+        state.activeLineIndex
+      } else {
+        app.gyrolet.mpvrx.utils.media.LyricsUtils
+          .getActiveLineIndex(synced, smoothPositionMs.value, 0)
+      }
+    }
+  }
 
-  // Keep the active lyric centered without snapping as playback advances.
-  LaunchedEffect(state.activeLineIndex, isLyricsFullscreen, lyricsViewportPx, state.lyrics) {
-    val target = state.activeLineIndex
-    val syncedLineCount = state.lyrics?.synced?.size ?: 0
-    if (target !in 0 until syncedLineCount || lyricsViewportPx <= 0) return@LaunchedEffect
-    try {
-      withFrameNanos {}
-      var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
-      if (item == null) {
+  // The list follows the sung line and keeps it centered as playback advances,
+  // until the reader swipes away to look around; a manual scroll must not be
+  // yanked back on the next line change. Following resumes from the jump-back
+  // chip below, from a seek, or when the reader swipes back to the sung line.
+  var followingActiveLine by remember { mutableStateOf(true) }
+  var lastFollowIndex by remember { mutableIntStateOf(-1) }
+  val currentLyricsState by rememberUpdatedState(state)
+  LaunchedEffect(listState) {
+    listState.interactionSource.interactions.collect { interaction ->
+      if (interaction is DragInteraction.Start) {
+        followingActiveLine = false
+      } else {
+        // DragInteraction.Stop / Cancel: the reader let go — following resumes
+        // only if they swiped back to the line being sung.
+        val target = currentLyricsState.activeLineIndex
+        val activeVisible =
+          target >= 0 && listState.layoutInfo.visibleItemsInfo.any { it.index == target }
+        if (activeVisible) followingActiveLine = true
+      }
+    }
+  }
+  val jumpToActiveLine: () -> Unit = {
+    coroutineScope.launch {
+      val target = activeLineIndex
+      if (target < 0) return@launch
+      try {
+        withFrameNanos {}
         val layoutInfo = listState.layoutInfo
         val viewportCenter =
           (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
@@ -176,27 +222,45 @@ fun LyricsView(
             ?: with(density) { 48.dp.roundToPx() }
         val centeredOffset = (estimatedItemHeight / 2f - viewportCenter).roundToInt()
         listState.animateScrollToItem(target, scrollOffset = centeredOffset)
-        item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
+      } catch (cancellation: CancellationException) {
+        throw cancellation
+      } catch (_: Exception) {
+        // Lyrics can be replaced while a target line is being laid out.
       }
-
-      item?.let { targetItem ->
-        val layoutInfo = listState.layoutInfo
-        val viewportCenter =
-          (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
-        val itemCenter = targetItem.offset + targetItem.size / 2f
-        val centerDelta = itemCenter - viewportCenter
-        if (kotlin.math.abs(centerDelta) > 0.5f) {
-          listState.animateScrollBy(
-            centerDelta,
-            animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessLow),
-          )
-        }
-      }
-    } catch (cancellation: CancellationException) {
-      throw cancellation
-    } catch (_: Exception) {
-      // Lyrics can be replaced while a target line is being laid out.
     }
+  }
+  // Key on the line timings rather than the lyrics object: translating (or
+  // sync-offset changes) rebuilds that object without changing which lines
+  // exist, and must not reset the reader's place. A resumed song lands on the
+  // current line because following starts enabled.
+  val lyricsJumpKey by remember {
+    derivedStateOf {
+      val synced = state.lyrics?.synced
+      if (synced.isNullOrEmpty()) {
+        ""
+      } else {
+        "${synced.first().time}_${synced.last().time}_${synced.size}"
+      }
+    }
+  }
+  LaunchedEffect(lyricsJumpKey) {
+    followingActiveLine = true
+    lastFollowIndex = -1
+  }
+  // Keep the active lyric centered as playback advances, unless the reader has
+  // scrolled away (see followingActiveLine above).
+  LaunchedEffect(activeLineIndex, followingActiveLine, isLyricsFullscreen, lyricsViewportPx) {
+    val target = activeLineIndex
+    // Landing lines away from where following left off is a seek, not the next
+    // sung line: take the reader there instead of leaving the list behind.
+    if (target >= 0 && lastFollowIndex >= 0 && abs(target - lastFollowIndex) > 1) {
+      followingActiveLine = true
+    }
+    if (target >= 0) lastFollowIndex = target
+    if (!followingActiveLine || lyricsViewportPx <= 0) return@LaunchedEffect
+    val syncedLineCount = state.lyrics?.synced?.size ?: 0
+    if (target !in 0 until syncedLineCount) return@LaunchedEffect
+    jumpToActiveLine()
   }
 
   val hasEmbedded = state.embeddedLyrics != null && state.embeddedLyrics?.isValid() == true
@@ -257,7 +321,7 @@ fun LyricsView(
                 key = { index, line -> "${line.time}_$index" },
                 contentType = { _, _ -> "lyric_synced_line" },
               ) { index, line ->
-                val isPrimaryLine = index == state.activeLineIndex
+                val isPrimaryLine = index == activeLineIndex
                 // Voices overlap: a line whose words are still being sung stays lit
                 // after the next one has taken over the cursor.
                 val stillSinging by remember(line) {
@@ -326,11 +390,11 @@ fun LyricsView(
                   }
 
                 val isBlankLine = ogText.isBlank()
-                val displayText = if (isBlankLine) ". . ." else ogText
+                val displayText = if (isBlankLine) "•••" else ogText
                 val hasTranslation = !transText.isNullOrBlank()
 
                 val distanceFromActive =
-                  if (state.activeLineIndex >= 0) kotlin.math.abs(index - state.activeLineIndex) else 0
+                  if (activeLineIndex >= 0) kotlin.math.abs(index - activeLineIndex) else 0
 
                 val lineAlpha by animateFloatAsState(
                   targetValue =
@@ -353,7 +417,7 @@ fun LyricsView(
                 val lineBlur by animateDpAsState(
                   targetValue =
                     when {
-                      isActiveLine || state.activeLineIndex < 0 -> 0.dp
+                      isActiveLine || activeLineIndex < 0 -> 0.dp
                       distanceFromActive == 1 -> 0.6.dp
                       distanceFromActive == 2 -> 1.0.dp
                       else -> 0.dp
@@ -375,16 +439,16 @@ fun LyricsView(
                   modifier =
                     Modifier
                       .fillMaxWidth()
-                      .then(
-                        if (lineBlur > 0.dp) {
-                          Modifier.blur(
-                            lineBlur,
-                            edgeTreatment = BlurredEdgeTreatment(RoundedCornerShape(8.dp)),
-                          )
-                        } else {
-                          Modifier
-                        },
-                      ).graphicsLayer {
+                      // The same layer Modifier.blur builds for a shaped edge, but reading the
+                      // animated radius while drawing so neighbouring lines do not recompose.
+                      .graphicsLayer {
+                        val blurPx = lineBlur.toPx()
+                        if (blurPx > 0f) {
+                          renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                          shape = RoundedCornerShape(8.dp)
+                          clip = true
+                        }
+                      }.graphicsLayer {
                         alpha = lineAlpha
                         scaleX = lineScale
                         scaleY = lineScale
@@ -400,10 +464,8 @@ fun LyricsView(
                       }.clip(RoundedCornerShape(8.dp))
                       .clickable {
                         onTap?.invoke()
-                        if (!isLyricsFullscreen) {
-                          val targetSeconds = line.time / 1000f
-                          PlaybackSession.command("seek", targetSeconds.toString(), "absolute+exact")
-                        }
+                        val targetSeconds = line.time / 1000f
+                        PlaybackSession.command("seek", targetSeconds.toString(), "absolute+exact")
                       }.padding(vertical = 4.dp, horizontal = 6.dp),
                   horizontalAlignment = rowAlignment,
                 ) {
@@ -420,7 +482,25 @@ fun LyricsView(
                         translationDisplayMode != LyricsTranslationDisplayMode.Replace ||
                           line.translation.isNullOrBlank()
                       )
-                  if (leadLit && !isBlankLine && hasOriginalWordTiming) {
+                  if (isBlankLine) {
+                    // No vocal here (intro, or backing-only stretch between
+                    // lines): pulse the instrumental dots instead of leaving
+                    // the finished line lit until the next vocal.
+                    InstrumentalDots(
+                      positionMs = smoothPositionMs,
+                      active = isActiveLine,
+                      color = if (isActiveLine) activeColor else inactiveColor,
+                      fontSize =
+                        when {
+                          isActiveLine && isLyricsFullscreen -> 30.sp
+                          isActiveLine -> 26.sp
+                          isLyricsFullscreen -> 24.sp
+                          else -> 22.sp
+                        },
+                      textAlign = rowTextAlign,
+                      modifier = Modifier.fillMaxWidth(),
+                    )
+                  } else if (leadLit && hasOriginalWordTiming) {
                     SweepingLyricText(
                       text = displayText,
                       words = words,
@@ -532,7 +612,7 @@ fun LyricsView(
                 key = { index, _ -> index },
                 contentType = { _, _ -> "lyric_plain_line" },
               ) { _, lineText ->
-                val textToDisplay = if (lineText.isBlank()) ". . ." else lineText
+                val textToDisplay = if (lineText.isBlank()) "•••" else lineText
                 Text(
                   text = textToDisplay,
                   color = MaterialTheme.colorScheme.onSurface,
@@ -734,8 +814,6 @@ fun LyricsView(
           enter = fadeIn(if (reduceFooterMotion) AppMotion.ReducedAlpha else AppMotion.Effect.Alpha),
           exit = fadeOut(if (reduceFooterMotion) AppMotion.ReducedAlpha else AppMotion.Effect.Alpha),
         ) {
-          var isSyncExpanded by rememberSaveable { mutableStateOf(false) }
-
           Row(
             modifier =
               Modifier
@@ -811,15 +889,79 @@ fun LyricsView(
               if (hasTimedLyricsForActions) Spacer(modifier = Modifier.width(8.dp))
             }
 
-            // Sync Section on the Right (pinned to right when collapsed, expands leftwards across remaining space)
+            // Sync Section on the Right (pinned to right when collapsed, expands leftwards across remaining space).
+            // The fullscreen toggle sits directly above the sync button as one connected shape
+            // pair, mirroring the edit/translate pair on the left.
             if (hasTimedLyricsForActions) {
-              Box(
-                modifier =
-                  Modifier
-                    .weight(1f)
-                    .height(40.dp),
-                contentAlignment = Alignment.CenterEnd,
+              val showFullscreenAction = onToggleLyricsFullscreen != null
+              Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(AppConnectedControlShapeTokens.spacing),
               ) {
+                if (showFullscreenAction) {
+                  val fullscreenInteraction = remember { MutableInteractionSource() }
+                  val fullscreenPressed by fullscreenInteraction.collectIsPressedAsState()
+                  val fullscreenShape =
+                    rememberConnectedShape(
+                      0,
+                      2,
+                      ConnectedLayout.Vertical,
+                      tokens = AppConnectedControlShapeTokens,
+                      pressed = fullscreenPressed,
+                      selected = isLyricsFullscreen,
+                    )
+                  Surface(
+                    onClick = onToggleLyricsFullscreen,
+                    shape = fullscreenShape,
+                    interactionSource = fullscreenInteraction,
+                    color =
+                      animatedConnectedContainerColor(
+                        selected = isLyricsFullscreen,
+                        pressed = fullscreenPressed,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                      ),
+                    modifier =
+                      Modifier.size(40.dp).appPressFeedback(
+                        fullscreenInteraction,
+                        pressedScale = 0.95f,
+                      ),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      Icon(
+                        imageVector =
+                          if (isLyricsFullscreen) {
+                            Icons.RoundedFilled.FullscreenExit
+                          } else {
+                            Icons.RoundedFilled.Fullscreen
+                          },
+                        contentDescription =
+                          stringResource(
+                            if (isLyricsFullscreen) {
+                              R.string.lyrics_fullscreen_exit
+                            } else {
+                              R.string.lyrics_fullscreen_enter
+                            },
+                          ),
+                        tint =
+                          if (isLyricsFullscreen) {
+                            MaterialTheme.colorScheme.primary
+                          } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                          },
+                        modifier = Modifier.size(22.dp),
+                      )
+                    }
+                  }
+                }
+                Box(
+                  modifier =
+                    Modifier
+                      .fillMaxWidth()
+                      .height(40.dp),
+                  contentAlignment = Alignment.CenterEnd,
+                ) {
                 // When expanded, the sync control bar slides in from right to left, filling the remaining space
                 androidx.compose.animation.AnimatedVisibility(
                   visible = isSyncExpanded,
@@ -928,9 +1070,24 @@ fun LyricsView(
                         shrinkHorizontally(shrinkTowards = Alignment.End, animationSpec = tween(180))
                     },
                 ) {
+                  val syncInteraction = remember { MutableInteractionSource() }
+                  val syncPressed by syncInteraction.collectIsPressedAsState()
                   Surface(
                     onClick = { isSyncExpanded = true },
-                    shape = RoundedCornerShape(12.dp),
+                    shape =
+                      if (showFullscreenAction) {
+                        rememberConnectedShape(
+                          1,
+                          2,
+                          ConnectedLayout.Vertical,
+                          tokens = AppConnectedControlShapeTokens,
+                          pressed = syncPressed,
+                          selected = state.syncOffsetMs != 0,
+                        )
+                      } else {
+                        RoundedCornerShape(12.dp)
+                      },
+                    interactionSource = syncInteraction,
                     color =
                       if (state.syncOffsetMs !=
                         0
@@ -958,10 +1115,33 @@ fun LyricsView(
                     }
                   }
                 }
+                }
               }
             }
           }
         }
+      }
+
+      // Compact way back to the sung line, sitting on the same row as the
+      // translate / timer controls, and hidden while the timer controls are open.
+      AnimatedVisibility(
+        visible =
+          !followingActiveLine &&
+            !isSyncExpanded &&
+            activeLineIndex >= 0 &&
+            state.lyrics?.synced?.isNotEmpty() == true,
+        enter = fadeIn(tween(160)) + slideInVertically(tween(160)) { it / 2 },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { it / 2 },
+        // The footer icons are 40.dp tall with 6.dp of row padding and 4.dp
+        // below, so their centre is 30.dp from the bottom. The chip is 28.dp
+        // tall, which 16.dp of bottom padding lines up with.
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+      ) {
+        JumpToActiveLineButton(
+          listState = listState,
+          activeLineIndex = activeLineIndex,
+          onClick = { followingActiveLine = true },
+        )
       }
     }
   }
@@ -1038,6 +1218,123 @@ private fun Modifier.lyricsEdgeFade(): Modifier =
         drawRect(mask, blendMode = BlendMode.DstIn)
       }
     }
+
+/**
+ * The compact way back to the line being sung, shown while that line is off
+ * screen. The arrow points at where it now sits relative to the list on screen.
+ */
+@Composable
+private fun JumpToActiveLineButton(
+  listState: LazyListState,
+  activeLineIndex: Int,
+  onClick: () -> Unit,
+) {
+  val activeAbove = activeLineIndex >= 0 && activeLineIndex < listState.firstVisibleItemIndex
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(50),
+    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+    shadowElevation = 2.dp,
+    modifier = Modifier.height(28.dp),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 9.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Icon(
+        imageVector =
+          if (activeAbove) {
+            Icons.RoundedFilled.KeyboardArrowUp
+          } else {
+            Icons.RoundedFilled.KeyboardArrowDown
+          },
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.size(13.dp),
+      )
+      Text(
+        text = stringResource(R.string.lyrics_jump_to_current_line),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+/**
+ * The instrumental stretch between vocals: three dots carrying a smooth wave
+ * of light while the gap line is the one being sung (PixelPlayer-style
+ * travelling pulse: each dot grows and brightens as the wave crosses it),
+ * and dim and still when it is not.
+ */
+@Composable
+private fun InstrumentalDots(
+  positionMs: State<Long>,
+  active: Boolean,
+  color: Color,
+  fontSize: TextUnit,
+  textAlign: TextAlign,
+  modifier: Modifier = Modifier,
+) {
+  val reducedMotion = AppMotion.playerReducedMotion()
+  // Continuous phase in [0, 3): fractional position along the dot cycle, so the
+  // pulse travels smoothly instead of stepping dot-to-dot.
+  val phase by remember(positionMs) {
+    derivedStateOf { (positionMs.value.toFloat() / INSTRUMENTAL_DOT_STEP_MS) % 3f }
+  }
+  val density = LocalDensity.current
+  val baseRadius = with(density) { (fontSize.value * 0.16f).dp }
+  val spacing = 6.dp
+  val maxRadius = baseRadius * 1.3f
+  Box(
+    modifier = modifier,
+    contentAlignment =
+      when (textAlign) {
+        TextAlign.End -> Alignment.CenterEnd
+        TextAlign.Center -> Alignment.Center
+        else -> Alignment.CenterStart
+      },
+  ) {
+    Canvas(
+      modifier =
+        Modifier.size(
+          width = maxRadius * 2 * 3 + spacing * 2,
+          height = maxRadius * 2 * 1.15f,
+        ),
+    ) {
+      val centerY = size.height / 2f
+      val baseRadiusPx = baseRadius.toPx()
+      val maxRadiusPx = maxRadius.toPx()
+      val spacingPx = spacing.toPx()
+      for (dot in 0 until 3) {
+        val distance = kotlin.math.abs(phase - dot)
+        val cyclicDistance = minOf(distance, 3f - distance)
+        val wave =
+          if (active && !reducedMotion) {
+            val t = (1f - cyclicDistance).coerceIn(0f, 1f)
+            t * t * (3f - 2f * t)
+          } else {
+            0f
+          }
+        val radius = baseRadiusPx * (0.75f + 0.55f * wave)
+        val alpha =
+          when {
+            !active -> 0.7f
+            reducedMotion -> if (dot == phase.toInt()) 1f else 0.45f
+            else -> 0.4f + 0.6f * wave
+          }
+        drawCircle(
+          color = color.copy(alpha = alpha),
+          radius = radius,
+          center = Offset(maxRadiusPx + dot * (maxRadiusPx * 2 + spacingPx), centerY),
+        )
+      }
+    }
+  }
+}
 
 /**
  * The backing voice of a line: smaller and dimmer than the lead, swept word by
@@ -1124,28 +1421,27 @@ private fun SyncOffsetButton(
  * Interpolates the polled playback position with the display frame clock so letter reveals stay
  * fluid between position updates. Backward jumps (seeks) snap; forward extrapolation is capped so
  * a stalled poll cannot run ahead.
+ *
+ * [rawPositionMs] is read only inside effects, so position polls do not recompose the caller.
  */
 @Composable
 internal fun rememberSmoothedPositionMs(
-  rawPositionMs: Long,
+  rawPositionMs: () -> Long,
   isPlaying: Boolean,
   speed: Float,
+  syncOffsetMs: Int = 0,
 ): State<Long> {
-  val smoothed = remember { mutableLongStateOf(rawPositionMs) }
-  val latestRawPositionMs by rememberUpdatedState(rawPositionMs)
+  val currentRawPositionMs by rememberUpdatedState(rawPositionMs)
+  val smoothed = remember { mutableLongStateOf(Snapshot.withoutReadObservation(rawPositionMs)) }
 
-  LaunchedEffect(rawPositionMs, isPlaying) {
-    if (!isPlaying) smoothed.longValue = rawPositionMs
-  }
-
-  LaunchedEffect(isPlaying, speed) {
+  LaunchedEffect(isPlaying, speed, syncOffsetMs) {
     val playbackRate = speed.coerceIn(0.1f, 8f).toDouble()
     if (!isPlaying) {
-      smoothed.longValue = latestRawPositionMs
+      snapshotFlow { currentRawPositionMs() }.collect { smoothed.longValue = it }
       return@LaunchedEffect
     }
 
-    var observedRawMs = latestRawPositionMs
+    var observedRawMs = currentRawPositionMs()
     var anchorRawMs = observedRawMs.toDouble()
     var renderedMs =
       if (abs(smoothed.longValue - observedRawMs) > 400L) {
@@ -1153,6 +1449,7 @@ internal fun rememberSmoothedPositionMs(
       } else {
         maxOf(smoothed.longValue.toDouble(), observedRawMs.toDouble())
       }
+    smoothed.longValue = renderedMs.roundToLong()
     var anchorFrameNanos = 0L
     var previousFrameNanos = 0L
 
@@ -1165,7 +1462,7 @@ internal fun rememberSmoothedPositionMs(
           return@withFrameNanos
         }
 
-        val rawMs = latestRawPositionMs
+        val rawMs = currentRawPositionMs()
         var snappedToPoll = false
         if (rawMs != observedRawMs) {
           val anchorElapsedMs = (frameNanos - anchorFrameNanos) / 1_000_000.0

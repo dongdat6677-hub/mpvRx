@@ -10,7 +10,6 @@
 package app.gyrolet.mpvrx.ui.player
 
 import android.content.Context
-import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.os.Environment
 import android.os.SystemClock
@@ -30,6 +29,7 @@ import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.AudioPreferences
 import app.gyrolet.mpvrx.preferences.DecoderPreferences
+import app.gyrolet.mpvrx.preferences.DolbyVisionFel
 import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
 import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
@@ -85,6 +85,10 @@ class MPVView(
 
   var isExiting = false
   private var lastRequestedFrameRate = Float.NaN
+
+  // Some Android 11 OEM builds ship a framework without Surface.setFrameRate; the resulting
+  // NoSuchMethodError is an Error, not an Exception (#1142). Once seen, stop requesting.
+  private var surfaceFrameRateUnsupported = false
   var forceOpenGlFallback = false
 
   // Android may create the Surface while the core is still initializing on IO. Do not let its
@@ -529,10 +533,33 @@ class MPVView(
         "android-vulkan-aimagereader-backend",
         decoderPreferences.vulkanFrameImport.get().mpvValue,
       )
+      // FEL reconstruction needs gpu-next/Vulkan fed by zero-copy MediaCodec; anywhere else mpv
+      // would ignore it, so keep it off rather than failing a required FEL open.
+      val felPreference = decoderPreferences.doviFel.get()
+      // mpv.conf is parsed after these options and can pick another renderer; the live apply in
+      // PlaybackSession then re-checks the running vo/gpu-api before the first file opens.
+      val felActive =
+        felPreference != DolbyVisionFel.Off &&
+          !mediaCodecEmbed &&
+          backend.vo == "gpu-next" &&
+          useVulkan &&
+          !MpvConfigOverridePolicy.isOwnedByMpvConf("vo") &&
+          !MpvConfigOverridePolicy.isOwnedByMpvConf("gpu-api")
+      PlaybackSession.setOptionString(
+        "android-dovi-fel",
+        if (felActive) felPreference.mpvValue else "no",
+      )
       PlaybackSession.setOptionString(
         "demuxer-dovi-profile7",
-        decoderPreferences.doviProfile7.get().mpvValueFor(directOutput = false),
+        decoderPreferences.doviProfile7.get().mpvValueFor(
+          directOutput = false,
+          zeroCopyMediaCodec = !mediaCodecEmbed && hwdecMode.split(',').any { it.trim() == "mediacodec" },
+          felActive = felActive,
+        ),
       )
+      // FongMi's mpv only supplies the HLS MIME type after an extended M3U header, which keeps
+      // probing intact for every other input.
+      PlaybackSession.setOptionString("demuxer-lavf-hls-hint", "yes")
       // postInitOptions loads the user scripts itself, so they can be unloaded again live.
       PlaybackSession.setOptionString("load-scripts", "no")
     }
@@ -736,10 +763,10 @@ class MPVView(
     }
 
     val mod: MutableList<String> = mutableListOf()
-    event.isShiftPressed && mod.add("shift")
-    event.isCtrlPressed && mod.add("ctrl")
-    event.isAltPressed && mod.add("alt")
-    event.isMetaPressed && mod.add("meta")
+    if (event.isShiftPressed) mod.add("shift")
+    if (event.isCtrlPressed) mod.add("ctrl")
+    if (event.isAltPressed) mod.add("alt")
+    if (event.isMetaPressed) mod.add("meta")
 
     val action = if (event.action == KeyEvent.ACTION_DOWN) "keydown" else "keyup"
     mod.add(mapped)
@@ -894,6 +921,7 @@ class MPVView(
    */
   internal fun updateFrameRate(fps: Double? = null) {
     if (
+      surfaceFrameRateUnsupported ||
       android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
       isExiting ||
       !surfaceBindingEnabled ||
@@ -932,8 +960,11 @@ class MPVView(
       )
       lastRequestedFrameRate = requested
       Log.d(TAG, "Requested content frame rate ${"%.3f".format(requested)} Hz")
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to set frame rate on surface", e)
+    } catch (e: Throwable) {
+      // NoSuchMethodError on frameworks missing setFrameRate escapes catch(Exception) (#1142):
+      // disable surface frame-rate requests instead of crashing or retrying on every call.
+      surfaceFrameRateUnsupported = true
+      Log.e(TAG, "Surface.setFrameRate unavailable; disabling surface frame-rate requests", e)
     }
   }
 
@@ -1200,7 +1231,6 @@ class MPVView(
         selectRuntimeStableAnime4K(
           mode = mode,
           quality = decoderPreferences.anime4kQuality.get(),
-          context = context,
           enableIn4k = decoderPreferences.anime4kIn4k.get(),
         )
       selection.reason?.let { reason ->
