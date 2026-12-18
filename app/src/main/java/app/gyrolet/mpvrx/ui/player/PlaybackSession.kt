@@ -38,6 +38,7 @@ import app.gyrolet.mpvrx.presentation.crash.AppLogging
 import app.gyrolet.mpvrx.ui.components.AppToast
 import app.gyrolet.mpvrx.ui.player.ytdlp.YtdlpCookies
 import app.gyrolet.mpvrx.utils.logging.Log
+import app.gyrolet.mpvrx.utils.media.CueSheet
 import app.gyrolet.mpvrx.utils.media.HttpUtils
 import app.gyrolet.mpvrx.utils.media.VideoCodecSupportInspector
 import `is`.xyz.mpv.MPVLib
@@ -476,6 +477,9 @@ object PlaybackSession : MPVLib.EventObserver {
 
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
   private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+  private val networkCueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private var networkCueJob: Job? = null
+  @Volatile private var networkCueApplied = false
 
   @Volatile private var pendingAsyncStopJob: Job? = null
   private var sleepTimerJob: Job? = null
@@ -540,6 +544,7 @@ object PlaybackSession : MPVLib.EventObserver {
   private var pendingStopClearQueue = false
   private var supersededStopGeneration = 0L
   private var desiredPaused = true
+  private var startWhenLoadedGeneration: Long? = null
   private var loadedGeneration = 0L
   private var loadedPlaybackItem: PlaybackItem? = null
   private var loadedAudiobookDurationMs = 0L
@@ -553,7 +558,6 @@ object PlaybackSession : MPVLib.EventObserver {
    * Ambient and the album art, instead of into the video Surface underneath them.
    */
   internal val osdOverlayAttached: StateFlow<Boolean> = osdOverlayAttachedState.asStateFlow()
-  private var appliedDolbyVisionOutput: String? = null
 
   // The hwdec value in effect before the Profile 7 guard downgraded it, and the downgraded value
   // it applied, so a later file can restore the preferred decoder or adopt a user change (#1120).
@@ -841,6 +845,7 @@ object PlaybackSession : MPVLib.EventObserver {
             .getPropertyString("vo")
             ?.takeIf { it.isNotBlank() && it != "null" }
             ?.let { desiredVideoOutput = it }
+          if (DolbyVisionDirect.isBuildSupported) applyDolbyVisionProfile7Locked()
           MPVLib.setPropertyString("vo", "null")
           MPVLib.setPropertyString("force-window", "no")
           MPVLib.setPropertyString("idle", "yes")
@@ -1170,11 +1175,11 @@ object PlaybackSession : MPVLib.EventObserver {
   }
 
   private fun setDolbyVisionOutputLocked(output: String) {
-    if (appliedDolbyVisionOutput == output) return
-    if (!MpvConfigOverridePolicy.isOwnedByMpvConf("android-dolby-vision-output")) {
+    if (!MpvConfigOverridePolicy.isOwnedByMpvConf("android-dolby-vision-output") &&
+      MPVLib.getPropertyString("android-dolby-vision-output") != output
+    ) {
       MPVLib.setPropertyString("android-dolby-vision-output", output)
     }
-    appliedDolbyVisionOutput = output
     applyDolbyVisionProfile7Locked()
   }
 
@@ -1183,36 +1188,48 @@ object PlaybackSession : MPVLib.EventObserver {
     withCore(Unit) { if (DolbyVisionDirect.isBuildSupported) applyDolbyVisionProfile7Locked() }
   }
 
-  /**
-   * Whether dual MediaCodec FEL reconstruction can run for the current output: FongMi build, the
-   * preference is on, Dolby Vision is not sent straight to MediaCodec, and the renderer is
-   * gpu-next/Vulkan, which is the only path mpv's FEL support accepts.
-   */
-  private fun dolbyVisionFelActiveLocked(): Boolean =
+  private fun dolbyVisionDirectOutputLocked(): Boolean =
+    DolbyVisionDirect.isBuildSupported && MPVLib.getPropertyString("android-dolby-vision-output") == "direct"
+
+  private fun canReconstructFelLocked(
+    direct: Boolean,
+    zeroCopy: Boolean,
+  ): Boolean =
+    !direct && zeroCopy && desiredVideoOutput == "gpu-next" && MPVLib.getPropertyString("gpu-api") == "vulkan"
+
+  private fun dolbyVisionFelActiveLocked(direct: Boolean): Boolean =
     DolbyVisionDirect.isBuildSupported &&
-      decoderPreferences.doviFel.get() != DolbyVisionFel.Off &&
-      appliedDolbyVisionOutput != "direct" &&
-      !MediaCodecEmbed.isActive() &&
-      MPVLib.getPropertyString("vo") == "gpu-next" &&
-      MPVLib.getPropertyString("gpu-api") == "vulkan"
+      MPVLib.getPropertyString("android-dovi-fel").isFelModeEnabled() &&
+      canReconstructFelLocked(direct, hwdecUsesZeroCopyMediaCodec(MPVLib.getPropertyString("hwdec")))
+
+  private fun String?.isFelModeEnabled(): Boolean = this == "auto" || this == "require"
 
   private fun applyDolbyVisionProfile7Locked() {
-    val felActive = dolbyVisionFelActiveLocked()
-    if (!MpvConfigOverridePolicy.isOwnedByMpvConf("demuxer-dovi-profile7")) {
-      val direct = appliedDolbyVisionOutput == "direct"
-      val zeroCopyMediaCodec =
-        !direct && hwdecUsesZeroCopyMediaCodec(MPVLib.getPropertyString("hwdec"))
-      MPVLib.setPropertyString(
-        "demuxer-dovi-profile7",
-        decoderPreferences.doviProfile7.get().mpvValueFor(direct, zeroCopyMediaCodec, felActive),
-      )
+    val profileOption = "demuxer-dovi-profile7"
+    val felOption = "android-dovi-fel"
+    val profileOwned = MpvConfigOverridePolicy.isOwnedByMpvConf(profileOption)
+    val felOwned = MpvConfigOverridePolicy.isOwnedByMpvConf(felOption)
+    val (_, profile, fel) = decoderPreferences.dolbyVisionOptions()
+    val explicitProfile = if (profileOwned) MPVLib.getPropertyString(profileOption) else profile.mpvValue
+    val direct = dolbyVisionDirectOutputLocked()
+    val zeroCopy = hwdecUsesZeroCopyMediaCodec(MPVLib.getPropertyString("hwdec"))
+    val supportsFel = canReconstructFelLocked(direct, zeroCopy)
+    val currentFel = MPVLib.getPropertyString(felOption)
+    val resolvedFel =
+      if (supportsFel && fel.supportsProfile7(explicitProfile)) {
+        fel.mpvValue
+      } else {
+        DolbyVisionFel.Off.mpvValue
+      }
+    if (!profileOwned) {
+      val effectiveFel = if (felOwned) currentFel else resolvedFel
+      val felActive = supportsFel && effectiveFel.isFelModeEnabled()
+      val resolvedProfile = profile.mpvValueFor(direct, zeroCopy, felActive)
+      if (MPVLib.getPropertyString(profileOption) != resolvedProfile) {
+        MPVLib.setPropertyString(profileOption, resolvedProfile)
+      }
     }
-    if (!MpvConfigOverridePolicy.isOwnedByMpvConf("android-dovi-fel")) {
-      MPVLib.setPropertyString(
-        "android-dovi-fel",
-        if (felActive) decoderPreferences.doviFel.get().mpvValue else "no",
-      )
-    }
+    if (!felOwned && resolvedFel != currentFel) MPVLib.setPropertyString(felOption, resolvedFel)
   }
 
   /** Whether an `hwdec` list starts hardware decoding with zero-copy MediaCodec buffers. */
@@ -1261,13 +1278,13 @@ object PlaybackSession : MPVLib.EventObserver {
     val preferredHwdec =
       preferredHwdecForDolbyVisionGuard ?: currentHwdec.also { preferredHwdecForDolbyVisionGuard = it }
     val downgradedHwdec = preferredHwdec.downgradeZeroCopyMediaCodec()
-    val directOrEmbed = appliedDolbyVisionOutput == "direct" || MediaCodecEmbed.isActive()
+    val direct = dolbyVisionDirectOutputLocked()
     // FEL reconstruction decodes both layers through zero-copy MediaCodec by design, and mpv
     // falls back to a compatible mode itself when a route fails, so copying frames out would
     // only disable it.
     val wantsCopy =
-      !directOrEmbed &&
-        !dolbyVisionFelActiveLocked() &&
+      !direct && !MediaCodecEmbed.isActive() &&
+        !dolbyVisionFelActiveLocked(direct) &&
         downgradedHwdec != null &&
         selectedVideoTrackIsDolbyVisionProfile7Locked()
     if (wantsCopy) {
@@ -1798,7 +1815,6 @@ object PlaybackSession : MPVLib.EventObserver {
     attachedSurfaceOwner = null
     attachedOsdOwner = null
     osdOverlayAttachedState.value = false
-    appliedDolbyVisionOutput = null
     preferredHwdecForDolbyVisionGuard = null
     downgradedHwdecForDolbyVisionGuard = null
     managesUserScripts = false
@@ -2050,15 +2066,30 @@ object PlaybackSession : MPVLib.EventObserver {
     nativeLock.withLock {
       if (PlaybackQueueReducer.peekNext(_queue.value)?.requiresTorrentResolution() == true) return@withLock null
       val item = selectNext() ?: return@withLock null
-      load(item)
-      item
+      item.takeIf { load(it) >= 0L }
     }
 
   fun playPrevious(): PlaybackItem? =
     nativeLock.withLock {
       if (PlaybackQueueReducer.peekPrevious(_queue.value)?.requiresTorrentResolution() == true) return@withLock null
       val item = selectPrevious() ?: return@withLock null
-      load(item)
+      item.takeIf { load(it) >= 0L }
+    }
+
+  internal fun playPopupVideo(
+    next: Boolean,
+    expectedGeneration: Long,
+    expectedQueueEntryId: Long,
+    startPositionSeconds: Double?,
+  ): PlaybackItem? =
+    nativeLock.withLock {
+      if (!isCurrentGeneration(expectedGeneration)) return@withLock null
+      val queue = _queue.value
+      val selected = (if (next) PlaybackQueueReducer.next(queue) else PlaybackQueueReducer.previous(queue))
+        ?: return@withLock null
+      val item = selected.currentItem?.takeIf { it.queueEntryId == expectedQueueEntryId } ?: return@withLock null
+      if (load(item, initialPositionSeconds = startPositionSeconds, startWhenLoaded = true) < 0L) return@withLock null
+      _queue.value = selected
       item
     }
 
@@ -2068,6 +2099,7 @@ object PlaybackSession : MPVLib.EventObserver {
     positionRestoreOverride: PlaybackPositionRestoreOverride? = null,
     initialPositionSeconds: Double? = null,
     flattenEditions: Boolean = false,
+    startWhenLoaded: Boolean = false,
     commit: ((() -> Long) -> Long)? = null,
   ): Long {
     val preparationStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -2081,6 +2113,7 @@ object PlaybackSession : MPVLib.EventObserver {
           "durationMs=${android.os.SystemClock.elapsedRealtime() - preparationStartedAt}",
         )
       }
+    val cueSheet = cueSheetFor(item)
     return try {
       var previous: NetworkStreamRegistration? = null
       var previousAuxiliary = emptyList<NetworkStreamRegistration>()
@@ -2094,6 +2127,8 @@ object PlaybackSession : MPVLib.EventObserver {
               positionRestoreOverride = positionRestoreOverride,
               initialPositionSeconds = initialPositionSeconds,
               flattenEditions = flattenEditions,
+              startWhenLoaded = startWhenLoaded,
+              cueSheet = cueSheet,
             )
           if (generation >= 0L) {
             previous = activeNetworkStream
@@ -2129,6 +2164,8 @@ object PlaybackSession : MPVLib.EventObserver {
     positionRestoreOverride: PlaybackPositionRestoreOverride? = null,
     initialPositionSeconds: Double? = null,
     flattenEditions: Boolean = false,
+    startWhenLoaded: Boolean = false,
+    cueSheet: File? = null,
   ): Long {
     val smbPath =
       item?.networkSource?.let { source ->
@@ -2212,6 +2249,7 @@ object PlaybackSession : MPVLib.EventObserver {
       if (!continuesCrossfade) beginPlaybackTransitionAudioGuardLocked(canRestore = true)
 
       val generation = _state.value.generation + 1L
+      startWhenLoadedGeneration = generation.takeIf { startWhenLoaded }
       _sleepAtSongEnd.value = false
       sleepTimerEofGeneration = null
       pendingPositionRestoreGeneration =
@@ -2292,6 +2330,7 @@ object PlaybackSession : MPVLib.EventObserver {
             },
           )
           initialPosition?.let { add("start=$it") }
+          cueSheet?.path?.let { add("chapters-file=%${it.toByteArray().size}%$it") }
           // Keep ordinary files on mpv's fast path. Only files with no indexed duration need
           // bounded stream probing; loadfile scopes these options to the current file.
           if (shouldProbeMissingDuration(resolvedItem, playableUri)) {
@@ -3819,8 +3858,15 @@ object PlaybackSession : MPVLib.EventObserver {
             loadedAudiobookEnded = false
             loadedAudiobookDurationMs = ((MPVLib.getPropertyDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0)
             current.currentItem?.let { AudiobookPlayback.onFileLoaded(it, current.generation) }
+            loadNetworkCueSheetLocked(current.currentItem, current.generation)
             val restoringPosition = pendingPositionRestoreGeneration == current.generation
             val appliedPaused = restoringPosition || desiredPaused
+            // Popup skips already have a presentation surface. Release the load mute before
+            // starting instead of waiting for another renderer restart to lift the temporary pause.
+            if (startWhenLoadedGeneration == current.generation && !restoringPosition) {
+              startWhenLoadedGeneration = null
+              clearPlaybackTransitionAudioGuardLocked(restoreMute = true)
+            }
             // Track/decoder replacement is now complete. Apply the latest user/service intent
             // once instead of allowing pause writes to race the load operation. Saved-position
             // loads stay paused until PlayerActivity finishes the database lookup and seek.
@@ -4550,6 +4596,85 @@ object PlaybackSession : MPVLib.EventObserver {
     val scheme = substringBefore("://", missingDelimiterValue = "").lowercase()
     if (scheme.isEmpty()) return false
     return scheme in STREAMING_OPTION_SCHEMES
+  }
+
+  private fun cueSheetFor(item: PlaybackItem): File? {
+    if (item.audiobook != null || item.networkSource != null || !item.isDefinitelyAudioOnly()) return null
+    val context = applicationContext ?: return null
+    return runCatching {
+      val path = item.originalUri.takeIf { it.startsWith('/') } ?: Uri.parse(item.originalUri).resolveLocalPath(context)
+      path?.let(CueSheet::forAudioFile)
+    }.getOrNull()
+  }
+
+  private fun loadNetworkCueSheetLocked(
+    item: PlaybackItem?,
+    generation: Long,
+  ) {
+    networkCueJob?.cancel()
+    if (networkCueApplied) {
+      networkCueApplied = false
+      publishChapterCount(MPVLib.getPropertyInt("chapters") ?: 0, generation)
+    }
+    if (item == null || item.audiobook != null || !item.isDefinitelyAudioOnly()) return
+    val source =
+      item.networkSource
+        ?: NetworkPlaybackUri.parse(item.originalUri)?.let { NetworkPlaybackSource(it.connectionId, it.path.value) }
+        ?: return
+    networkCueJob =
+      networkCueScope.launch {
+        val tracks =
+          try {
+            CueSheet.tracksForNetworkFile(
+              org.koin.java.KoinJavaComponent
+                .get(app.gyrolet.mpvrx.repository.NetworkRepository::class.java),
+              source.connectionId,
+              source.relativePath,
+            )
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            Log.w(TAG, "Could not read a cue sheet for the network song", error)
+            emptyList()
+          }
+        if (tracks.isEmpty()) return@launch
+        val chapters =
+          tracks.map { track ->
+            MPVNode.MapNode(
+              mapOf(
+                "title" to MPVNode.StringNode(track.title),
+                "time" to MPVNode.DoubleNode(track.startSeconds),
+              ),
+            )
+          }
+        withCore(Unit) {
+          if (_state.value.generation != generation || loadedGeneration != generation) return@withCore
+          MPVLib.setPropertyNode("chapter-list", MPVNode.ArrayNode(chapters.toTypedArray()))
+          networkCueApplied = true
+          publishChapterCount(tracks.size, generation)
+        }
+      }
+  }
+
+  private fun publishChapterCount(
+    count: Int,
+    generation: Long,
+  ) {
+    nativeEvents.launch {
+      if (_state.value.generation == generation) eventProperty("chapters", count.toLong())
+    }
+  }
+
+  fun stepAudioChapter(next: Boolean): Boolean {
+    val item = _state.value.currentItem ?: return false
+    if (item.audiobook != null || !item.isDefinitelyAudioOnly()) return false
+    val count = getPropertyInt("chapters") ?: return false
+    val chapter = getPropertyInt("chapter") ?: return false
+    if (count < 2) return false
+    if (next && chapter >= count - 1) return false
+    if (!next && chapter <= 0 && (getPropertyDouble("time-pos") ?: 0.0) <= 3.0) return false
+    command("add", "chapter", if (next) "1" else "-1")
+    return true
   }
 
   private fun resolvePlayableUri(item: PlaybackItem): ResolvedPlayable {

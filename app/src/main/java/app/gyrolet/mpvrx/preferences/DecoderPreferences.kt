@@ -31,15 +31,26 @@ class DecoderPreferences(
   val hdrScreenMode = preferenceStore.getEnum("hdr_screen_mode", HdrScreenMode.defaultMode)
   val lastHdrMode = preferenceStore.getEnum("hdr_last_selected_mode", HdrScreenMode.defaultMode)
 
-  /** FongMi build: let MediaCodec render Dolby Vision directly, with subtitles on an overlay. */
-  val dolbyVisionDirect = preferenceStore.getBoolean("dolby_vision_direct", false)
-  val doviProfile7 = preferenceStore.getEnum("dovi_profile7", DolbyVisionProfile7.Automatic)
+  // The old per-option settings and mode preset only seed the single Dolby
+  // Vision toggle's initial value; the toggle is the source of truth after.
+  private val previousDolbyVisionOptions =
+    when (preferenceStore.getString("dolby_vision_mode", "").get()) {
+      "Direct" -> DolbyVisionOptions(direct = true)
+      "Hdr10" -> DolbyVisionOptions(profile7 = DolbyVisionProfile7.Hdr10)
+      "Automatic" -> DolbyVisionOptions()
+      else ->
+        DolbyVisionOptions(
+          direct = preferenceStore.getBoolean("dolby_vision_direct", false).get(),
+          profile7 = preferenceStore.getEnum("dovi_profile7", DolbyVisionProfile7.Automatic).get(),
+          fel = preferenceStore.getEnum("dovi_fel", DolbyVisionFel.Off).get(),
+        )
+    }
 
-  /** FongMi build: dual MediaCodec Profile 7 FEL reconstruction (`--android-dovi-fel`). */
-  val doviFel = preferenceStore.getEnum("dovi_fel", DolbyVisionFel.Off)
+  /** Single Dolby Vision toggle: on asks for the best path this device supports. */
+  val dolbyVision =
+    preferenceStore.getBoolean("dolby_vision", dolbyVisionToggleDefault(previousDolbyVisionOptions))
 
-  /** FongMi build: how hardware-decoded frames are imported into Vulkan. */
-  val vulkanFrameImport = preferenceStore.getEnum("vulkan_frame_import", VulkanFrameImport.Auto)
+  internal fun dolbyVisionOptions(): DolbyVisionOptions = resolveDolbyVisionOptions(dolbyVision.get())
 
   /** Boost SDR content into the HDR range when using the Linear HDR pipeline. */
   val boostSdrToHdr = preferenceStore.getBoolean("boost_sdr_to_hdr", true)

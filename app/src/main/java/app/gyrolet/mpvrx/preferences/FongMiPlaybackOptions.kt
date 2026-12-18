@@ -9,31 +9,16 @@
 
 package app.gyrolet.mpvrx.preferences
 
-import androidx.annotation.StringRes
-import app.gyrolet.mpvrx.R
-
-/** FongMi build: how MediaCodec frames reach Vulkan (`--android-vulkan-aimagereader-backend`). */
-enum class VulkanFrameImport(
-  @StringRes val titleRes: Int,
-  val mpvValue: String,
-) {
-  Auto(R.string.pref_decoder_vulkan_import_auto, "auto"),
-  Direct(R.string.pref_decoder_vulkan_import_direct, "direct"),
-  Compute(R.string.pref_decoder_vulkan_import_compute, "compute"),
-  Fragment(R.string.pref_decoder_vulkan_import_fragment, "fragment"),
-}
-
 /** FongMi build: Dolby Vision Profile 7 handling (`--demuxer-dovi-profile7`). */
 enum class DolbyVisionProfile7(
-  @StringRes val titleRes: Int,
   /** Null follows the output: matched to the phone's decoders for direct output, kept for the GPU renderer. */
   val mpvValue: String?,
 ) {
-  Automatic(R.string.pref_decoder_dovi_p7_auto, null),
-  Preserve(R.string.pref_decoder_dovi_p7_preserve, "preserve"),
-  Hdr10(R.string.pref_decoder_dovi_p7_hdr10, "hdr10"),
-  Profile81(R.string.pref_decoder_dovi_p7_p81, "p81"),
-  AutoHdr10(R.string.pref_decoder_dovi_p7_auto_hdr10, "auto-hdr10"),
+  Automatic(null),
+  Preserve("preserve"),
+  Hdr10("hdr10"),
+  Profile81("p81"),
+  AutoHdr10("auto-hdr10"),
   ;
 
   /**
@@ -72,10 +57,44 @@ enum class DolbyVisionProfile7(
  * unavailable.
  */
 enum class DolbyVisionFel(
-  @StringRes val titleRes: Int,
   val mpvValue: String,
 ) {
-  Off(R.string.pref_decoder_dovi_fel_off, "no"),
-  Auto(R.string.pref_decoder_dovi_fel_auto, "auto"),
-  Require(R.string.pref_decoder_dovi_fel_require, "require"),
+  Off("no"),
+  Auto("auto"),
+  Require("require"),
+  ;
+
+  fun supportsProfile7(option: String?): Boolean =
+    when (this) {
+      Off -> true
+      Auto -> option != "hdr10" && option != "p81"
+      Require -> option == null || option == "preserve"
+    }
 }
+
+internal data class DolbyVisionOptions(
+  val direct: Boolean = false,
+  val profile7: DolbyVisionProfile7 = DolbyVisionProfile7.Automatic,
+  val fel: DolbyVisionFel = DolbyVisionFel.Off,
+)
+
+/**
+ * The single Dolby Vision toggle. On asks for the best path this device and renderer support:
+ * direct MediaCodec output when a Dolby Vision decoder exists, otherwise dual-MediaCodec FEL
+ * reconstruction, otherwise the layer kept on the GPU (or stripped to HDR10 on zero-copy
+ * MediaCodec, see [DolbyVisionProfile7.mpvValueFor]). PlaybackSession resolves each step against
+ * the running output, so an unavailable step falls through to the next instead of failing. Off
+ * is plain configured GPU handling.
+ */
+internal fun resolveDolbyVisionOptions(enabled: Boolean): DolbyVisionOptions =
+  if (enabled) {
+    DolbyVisionOptions(direct = true, fel = DolbyVisionFel.Auto)
+  } else {
+    DolbyVisionOptions()
+  }
+
+/** Whether a migrated legacy combination counts as opting into Dolby Vision handling. */
+internal fun dolbyVisionToggleDefault(previous: DolbyVisionOptions): Boolean =
+  previous.direct ||
+    previous.fel != DolbyVisionFel.Off ||
+    previous.profile7 != DolbyVisionProfile7.Automatic
