@@ -542,8 +542,8 @@ object SearchablePreferences {
       add(
         SearchablePreference(
           titleRes = R.string.pref_auto_skip_intro_title,
-          summary = "Skip opening markers automatically during playback.",
-          keywords = listOf("auto skip", "intro", "opening", "automatic", "skip op"),
+          summaryRes = R.string.pref_auto_skip_intro_summary,
+          keywords = listOf("auto skip", "intro", "recap", "previously on", "opening", "automatic", "skip op"),
           category = "Player",
           screen = PlayerPreferencesScreen,
         ),
@@ -1242,9 +1242,9 @@ object SearchablePreferences {
       )
       add(
         SearchablePreference(
-          titleRes = R.string.pref_audio_spatial_title,
-          summaryRes = R.string.pref_audio_spatial_summary,
-          keywords = listOf("spatial", "stereo", "wide", "immersive", "music", "audio"),
+          titleRes = R.string.pref_audio_omniphony_title,
+          summaryRes = R.string.pref_audio_omniphony_summary,
+          keywords = listOf("spatial", "binaural", "virtual room", "head tracking", "hrtf", "sofa", "surround", "atmos", "dts", "iamf", "eclipsa"),
           category = "Audio",
           screen = AudioPreferencesScreen,
         ),

@@ -674,21 +674,10 @@ object AudioPreferencesScreen : ScrollableSettingsScreen {
                 },
               )
 
-              PreferenceDivider()
-              val spatialAudio by preferences.spatialAudio.collectAsState()
-              SwitchPreference(
-                modifier = Modifier.settingsSearchTarget(R.string.pref_audio_spatial_title),
-                value = spatialAudio,
-                enabled = "af" !in configOwnedOptions,
-                onValueChange = { preferences.spatialAudio.set(it) },
-                title = { Text(stringResource(R.string.pref_audio_spatial_title)) },
-                summary = {
-                  Text(
-                    stringResource(R.string.pref_audio_spatial_summary),
-                    color = MaterialTheme.colorScheme.outline,
-                  )
-                },
-              )
+              if (!playerPanel) {
+                PreferenceDivider()
+                OmniphonyPreferences(preferences, configOwnedOptions)
+              }
 
               PreferenceDivider()
               val skipSilence by preferences.skipSilence.collectAsState()
