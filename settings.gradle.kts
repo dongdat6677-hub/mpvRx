@@ -36,7 +36,7 @@ dependencyResolutionManagement {
       forRepository {
         ivy {
           name = "mpvlibGitHubReleases"
-          url = uri("https://github.com/Riteshp2001/mpvlibAndroid/releases/download")
+          url = uri("https://github.com/dongdat6677-hub/mpvlibAndroid/releases/download")
           patternLayout {
             artifact("v[revision]/[artifact]-[revision].[ext]")
           }
