@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if git merge --no-edit -X theirs upstream/master; then
+          if git merge --no-edit -X ours upstream/master; then
             echo "Upstream merge completed."
           else
             git merge --abort || true
