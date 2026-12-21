@@ -83,9 +83,12 @@ jobs:
             exit 1
           fi
 
-          newest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)"
+          if [[ "$version" == "$current" ]]; then
+            echo "mpvlib dependency is already up to date ($current)."
+            exit 0
+          fi
 
-          if [[ "$newest" != "$version" ]]; then
+          if [[ "$(printf '%s\n' "$current" "$version" | sort -V | head -n 1)" == "$version" ]]; then
             echo "Latest release $version is older than current version $current. Skipping."
             exit 0
           fi
