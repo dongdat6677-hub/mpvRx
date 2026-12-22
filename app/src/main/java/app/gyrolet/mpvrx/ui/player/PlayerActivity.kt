@@ -6357,7 +6357,16 @@ class PlayerActivity :
     state: PlaybackStateEntity?,
     loadGeneration: Long,
   ) {
-    if (state == null || viewModel.isAudioOnly.value || isCurrentMediaKnownAudio()) return
+    if (state == null) return
+
+    if (viewModel.isAudioOnly.value || isCurrentMediaKnownAudio()) {
+      // Audio follows its own resume setting instead of the video mode (ask / minimum duration).
+      if (!AudioResumePolicy.resumes(PlaybackSession.state.value.currentItem)) return
+      val savedPosition = state.lastPosition
+      if (!playerPreferences.savePositionOnQuit.get() || savedPosition <= 3) return
+      PlaybackSession.commandForGeneration(loadGeneration, "set", "time-pos", savedPosition.toString())
+      return
+    }
 
     val resumeMode = playerPreferences.resumePlaybackMode.get()
     val hasValidSavedPosition = state.lastPosition > 3
@@ -7176,10 +7185,14 @@ class PlayerActivity :
       positionRestoreOverride ?: scriptRestore ?: snapshotJump ?: AudiobookPlayback.positionForLoad(item, intent)
     val restoreSavedPosition = playerPreferences.savePositionOnQuit.get()
     val resumeMode = playerPreferences.resumePlaybackMode.get()
+    // Audio has its own resume setting; the video mode (ask, minimum duration) never applies to it.
+    val resumeAudio = AudioResumePolicy.resumes(item)
     // A video that was never played has nothing to restore, so it must not start held paused
     // behind the restore work that runs after FILE_LOADED.
     val savedState =
-      if (effectivePositionOverride == null && restoreSavedPosition && !item.isDefinitelyAudioOnly()) {
+      if (effectivePositionOverride == null && restoreSavedPosition &&
+        (!item.isDefinitelyAudioOnly() || resumeAudio)
+      ) {
         resolvePlaybackState(item.stableId, legacyMediaIdentifier)
       } else {
         null
@@ -7188,7 +7201,7 @@ class PlayerActivity :
     val initialPositionSeconds =
       if (effectivePositionOverride != null) {
         effectivePositionOverride.positionSeconds?.takeIf { it.isFinite() && it > 0.0 }
-      } else if (resumeMode == ResumePlaybackMode.Always) {
+      } else if (resumeAudio || resumeMode == ResumePlaybackMode.Always) {
         savedState
           ?.lastPosition
           ?.takeIf { it > 3 }
@@ -7900,11 +7913,18 @@ class PlayerActivity :
   private fun isKnownAudioLaunch(sourceIntent: Intent): Boolean =
     sourceIntent.getBooleanExtra("is_audio", false) ||
       sourceIntent.type?.startsWith("audio/") == true ||
+      isAudioContentUri(sourceIntent.data) ||
       HttpUtils.isDirectRadioUrl(sourceIntent.data) ||
       HttpUtils.isMusicStreamingUrl(sourceIntent.dataString) ||
       sequenceOf(sourceIntent.dataString, sourceIntent.getStringExtra("local_media_path"))
         .filterNotNull()
         .any { source -> source.fileExtension() in FileTypeUtils.AUDIO_EXTENSIONS }
+
+  /** A content:// URI whose provider reports an audio MIME type; there is no extension to read. */
+  private fun isAudioContentUri(uri: Uri?): Boolean =
+    uri != null &&
+      uri.scheme.equals("content", ignoreCase = true) &&
+      runCatching { contentResolver.getType(uri) }.getOrNull()?.startsWith("audio/") == true
 
   private fun applyPlaybackBrightnessPolicy(isAudio: Boolean = isAudioLayoutShown()) {
     if (isTelevision || isAudio || !playerPreferences.rememberBrightness.get()) {
@@ -8043,6 +8063,13 @@ class PlayerActivity :
           player.onKey(modifierEvent)
           return true
         }
+        // With nothing on screen to navigate, Up adjusts screen brightness (#1181).
+        // Focus navigation keeps Up whenever controls or an overlay are shown.
+        if (isNoSheetOpen && viewModel.panelShown.value == Panels.None && !viewModel.controlsShown.value) {
+          viewModel.changeBrightnessTo(viewModel.currentBrightness.value + 0.1f)
+          viewModel.displayBrightnessSlider()
+          return true
+        }
         return super.onKeyDown(keyCode, event)
       }
 
@@ -8062,6 +8089,17 @@ class PlayerActivity :
 
         if (isNoSheetOpen) {
           when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+              // Mirror of DPAD_UP brightness above; focus navigation keeps Down
+              // whenever controls or an overlay are shown.
+              if (viewModel.panelShown.value == Panels.None && !viewModel.controlsShown.value) {
+                viewModel.changeBrightnessTo(viewModel.currentBrightness.value - 0.1f)
+                viewModel.displayBrightnessSlider()
+                return true
+              }
+              return super.onKeyDown(keyCode, event)
+            }
+
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
               viewModel.handleRightTap()
               return true
@@ -8076,13 +8114,34 @@ class PlayerActivity :
         return super.onKeyDown(keyCode, event)
       }
 
-      KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+      KeyEvent.KEYCODE_DPAD_CENTER,
+      KeyEvent.KEYCODE_ENTER,
+      KeyEvent.KEYCODE_NUMPAD_ENTER,
+      -> {
         if (hasModifiers) {
           player.onKey(modifierEvent)
           return true
         }
         if (isTrackSheetOpen) {
           return super.onKeyDown(keyCode, event)
+        }
+        // Remote/keyboard additions (#1181), only while nothing is on screen to
+        // operate: a click frame-steps while paused, and holding the key resets
+        // playback speed to the default multiplier. Otherwise the key keeps its
+        // focus/click role.
+        val noOverlay = isNoSheetOpen && viewModel.panelShown.value == Panels.None
+        val controlsHidden = !viewModel.controlsShown.value
+        val repeatCount = event?.repeatCount ?: 0
+        if (repeatCount > 0) {
+          if (noOverlay && controlsHidden) {
+            if (repeatCount == 1) viewModel.resetPlaybackSpeed()
+            return true
+          }
+          return super.onKeyDown(keyCode, event)
+        }
+        if (noOverlay && controlsHidden && viewModel.paused == true && !viewModel.isAudioOnly.value) {
+          viewModel.frameStepForward()
+          return true
         }
         return super.onKeyDown(keyCode, event)
       }
