@@ -48,6 +48,43 @@ jobs:
             --stacktrace \
             --no-daemon \
             --max-workers=2
+          
+      - name: Sign Standard ARM64-v8a APK
+        shell: bash
+        env:
+          SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          apk="app/build/outputs/apk/standard/release/app-standard-arm64-v8a-release.apk"
+
+          test -x "$apksigner"
+          test -f "$apk"
+
+          test -n "$SIGNING_KEYSTORE"
+          test -n "$SIGNING_KEY_ALIAS"
+          test -n "$SIGNING_STORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
+
+          printf '%s' "$SIGNING_KEYSTORE" | base64 --decode > release.keystore
+          trap 'rm -f release.keystore' EXIT
+
+          staged="${apk%.apk}-signing.apk"
+
+          "$apksigner" sign \
+            --ks release.keystore \
+            --ks-key-alias "$SIGNING_KEY_ALIAS" \
+            --ks-pass "pass:$SIGNING_STORE_PASSWORD" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out "$staged" \
+            "$apk"
+
+          "$apksigner" verify --verbose "$staged"
+          mv -f "$staged" "$apk"
 
       - name: Upload Standard ARM64-v8a APK
         uses: actions/upload-artifact@v7
