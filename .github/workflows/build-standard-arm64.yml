@@ -48,7 +48,7 @@ jobs:
             --stacktrace \
             --no-daemon \
             --max-workers=2
-          
+         
       - name: Sign Standard ARM64-v8a APK
         shell: bash
         env:
@@ -60,21 +60,31 @@ jobs:
           set -Eeuo pipefail
 
           apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
-          apk="app/build/outputs/apk/standard/release/app-standard-arm64-v8a-release.apk"
+          out_dir="app/build/outputs/apk/standard/release"
+          base="app-standard-arm64-v8a-release"
+          signed="$out_dir/$base.apk"
+          unsigned="$out_dir/$base-unsigned.apk"
+          staged="$out_dir/$base-signing.apk"
           keystore="release.keystore"
-          staged="${apk%.apk}-signing.apk"
 
-          echo "CHECK 1: Checking signing tools and APK..."
+          echo "CHECK 1: Checking signing tools and locating APK..."
 
           if [[ ! -x "$apksigner" ]]; then
             echo "::error::apksigner is missing or not executable."
             exit 1
           fi
 
-          if [[ ! -f "$apk" ]]; then
+          if [[ -f "$unsigned" ]]; then
+            source="$unsigned"
+          elif [[ -f "$signed" ]]; then
+            source="$signed"
+          else
             echo "::error::Standard ARM64-v8a APK was not found."
+            find "$out_dir" -maxdepth 1 -type f -name '*.apk' -print || true
             exit 1
           fi
+
+          echo "Found APK: $source"
 
           echo "CHECK 2: Checking required signing secrets..."
 
@@ -111,22 +121,25 @@ jobs:
 
           echo "CHECK 5: Signing APK..."
 
+          rm -f "$staged"
+
           "$apksigner" sign \
             --ks "$keystore" \
             --ks-key-alias "$SIGNING_KEY_ALIAS" \
             --ks-pass "pass:$SIGNING_STORE_PASSWORD" \
             --key-pass "pass:$KEY_PASSWORD" \
             --out "$staged" \
-            "$apk"
+            "$source"
 
           echo "CHECK 6: Verifying APK signature..."
 
           "$apksigner" verify --verbose "$staged"
 
-          mv -f "$staged" "$apk"
+          rm -f "$unsigned" "$signed"
+          mv -f "$staged" "$signed"
 
           echo "SUCCESS: Standard ARM64-v8a APK signed and verified."
-
+          
       - name: Upload Standard ARM64-v8a APK
         uses: actions/upload-artifact@v7
         with:
