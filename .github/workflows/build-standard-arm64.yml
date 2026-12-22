@@ -57,34 +57,75 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
 
           apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
           apk="app/build/outputs/apk/standard/release/app-standard-arm64-v8a-release.apk"
-
-          test -x "$apksigner"
-          test -f "$apk"
-
-          test -n "$SIGNING_KEYSTORE"
-          test -n "$SIGNING_KEY_ALIAS"
-          test -n "$SIGNING_STORE_PASSWORD"
-          test -n "$KEY_PASSWORD"
-
-          printf '%s' "$SIGNING_KEYSTORE" | base64 --decode > release.keystore
-          trap 'rm -f release.keystore' EXIT
-
+          keystore="release.keystore"
           staged="${apk%.apk}-signing.apk"
 
+          echo "CHECK 1: Checking signing tools and APK..."
+
+          if [[ ! -x "$apksigner" ]]; then
+            echo "::error::apksigner is missing or not executable."
+            exit 1
+          fi
+
+          if [[ ! -f "$apk" ]]; then
+            echo "::error::Standard ARM64-v8a APK was not found."
+            exit 1
+          fi
+
+          echo "CHECK 2: Checking required signing secrets..."
+
+          for name in SIGNING_KEYSTORE SIGNING_KEY_ALIAS SIGNING_STORE_PASSWORD KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::$name is empty or unavailable."
+              exit 1
+            fi
+          done
+
+          echo "CHECK 3: Decoding keystore..."
+
+          if ! printf '%s' "$SIGNING_KEYSTORE" | base64 --decode > "$keystore"; then
+            echo "::error::Keystore Base64 decoding failed."
+            exit 1
+          fi
+
+          trap 'rm -f "$keystore" "$staged"' EXIT
+
+          if [[ ! -s "$keystore" ]]; then
+            echo "::error::Decoded keystore is empty."
+            exit 1
+          fi
+
+          echo "CHECK 4: Validating keystore and key alias..."
+
+          if ! keytool -list \
+            -keystore "$keystore" \
+            -storepass "$SIGNING_STORE_PASSWORD" \
+            -alias "$SIGNING_KEY_ALIAS" >/dev/null; then
+            echo "::error::Keystore validation failed. Check keystore content, store password, and key alias."
+            exit 1
+          fi
+
+          echo "CHECK 5: Signing APK..."
+
           "$apksigner" sign \
-            --ks release.keystore \
+            --ks "$keystore" \
             --ks-key-alias "$SIGNING_KEY_ALIAS" \
             --ks-pass "pass:$SIGNING_STORE_PASSWORD" \
             --key-pass "pass:$KEY_PASSWORD" \
             --out "$staged" \
             "$apk"
 
+          echo "CHECK 6: Verifying APK signature..."
+
           "$apksigner" verify --verbose "$staged"
+
           mv -f "$staged" "$apk"
+
+          echo "SUCCESS: Standard ARM64-v8a APK signed and verified."
 
       - name: Upload Standard ARM64-v8a APK
         uses: actions/upload-artifact@v7
