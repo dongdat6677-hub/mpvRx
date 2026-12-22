@@ -5,6 +5,9 @@ on:
     - cron: "41 4 * * *"
   workflow_dispatch:
 
+  repository_dispatch:
+    types: [mpvlib_release_published]
+
 permissions:
   contents: write
   actions: write
