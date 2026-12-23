@@ -29,11 +29,19 @@ jobs:
 
       - name: Check latest stable mpvlib release
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
           api="https://api.github.com/repos/dongdat6677-hub/mpvlibAndroid/releases/latest"
-          status="$(curl -sS -o release.json -w '%{http_code}' "$api")"
+          status="$(curl -sS \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2026-03-10" \
+            -o release.json \
+            -w '%{http_code}' \
+            "$api")"
 
           if [[ "$status" == "404" ]]; then
             echo "No mpvlib release has been published yet."
