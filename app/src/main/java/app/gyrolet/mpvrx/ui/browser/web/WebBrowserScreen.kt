@@ -235,6 +235,15 @@ private fun WebBrowserContent() {
         )
     }
 
+    var geckoView by remember { mutableStateOf<GeckoView?>(null) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        geckoView?.let { view ->
+           view.releaseSession()
+           view.setSession(session)
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         tabState.refreshMicrophonePermission(
             ContextCompat.checkSelfPermission(
@@ -624,7 +633,7 @@ private fun WebBrowserContent() {
             ) {
                 AndroidView(
                     factory = { context ->
-                        createGeckoView(context, session)
+                        createGeckoView(context, session).also { geckoView = it }
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
