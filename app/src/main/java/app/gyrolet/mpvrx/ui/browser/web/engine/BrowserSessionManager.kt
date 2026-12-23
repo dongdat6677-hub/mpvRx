@@ -378,6 +378,12 @@ class BrowserSessionManager(
     }
 
     @MainThread
+    fun pauseAllMedia() {
+        checkMainThread()
+        tabStates.values.forEach { it.pauseMedia() }
+    }
+
+    @MainThread
     fun setTabActive(tabId: String, active: Boolean) {
         checkMainThread()
         sessions[tabId]?.let { session ->
