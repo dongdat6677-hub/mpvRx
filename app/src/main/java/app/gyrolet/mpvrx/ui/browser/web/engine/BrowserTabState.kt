@@ -76,7 +76,24 @@ class BrowserTabState(
         detectedStreams = emptyList()
     }
 
+    private var media: org.mozilla.geckoview.MediaSession? = null
+
+        fun pauseMedia() { media?.pause() }
+
     init {
+        session.setMediaSessionDelegate(
+            object : org.mozilla.geckoview.MediaSession.Delegate {
+                override fun onActivated(
+                    session: GeckoSession,
+                    mediaSession: org.mozilla.geckoview.MediaSession,
+                    ) { media = mediaSession }
+
+                override fun onDeactivated(
+                    session: GeckoSession,
+                    mediaSession: org.mozilla.geckoview.MediaSession,
+                    ) { media = null }
+            },
+        )
         session.setNavigationDelegate(
             object : GeckoSession.NavigationDelegate {
                 override fun onLocationChange(
