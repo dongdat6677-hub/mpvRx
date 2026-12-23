@@ -87,6 +87,7 @@ import app.gyrolet.mpvrx.ui.browser.web.components.BrowserEdgeHandle
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserSessionManager
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserExtensionManager
 import app.gyrolet.mpvrx.ui.browser.web.engine.ExtensionPromptKind
+import app.gyrolet.mpvrx.ui.browser.web.engine.youTubeStreamOf
 import app.gyrolet.mpvrx.utils.media.MediaUtils
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -1118,7 +1119,10 @@ private fun WebBrowserContent() {
                         }
                     }
 
-                    if (tabState.detectedStreams.isNotEmpty()) {
+                    val youTube = youTubeStreamOf(tabState.url, tabState.title)
+                    val streams = listOfNotNull(youTube) + tabState.detectedStreams
+
+                    if (streams.isNotEmpty()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1126,12 +1130,12 @@ private fun WebBrowserContent() {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Luồng media (${tabState.detectedStreams.size})",
+                                text = "Luồng media (${streams.size})",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                             )
 
-                            tabState.detectedStreams.take(3).forEach { stream ->
+                            streams.take(3).forEach { stream ->
                                 val streamTitle =
                                     stream.pageTitle.ifBlank { stream.url }
 
@@ -1169,7 +1173,8 @@ private fun WebBrowserContent() {
                                                     context = context,
                                                     launchSource = "web_browser",
                                                     title = streamTitle,
-                                                    headers = mapOf("Referer" to stream.pageUrl),
+                                                    headers = if (stream.type == "YOUTUBE") null
+                                                              else mapOf("Referer" to stream.pageUrl),
                                                 )
                                                 edgePanelVisible = false
                                             },
