@@ -1177,6 +1177,7 @@ private fun WebBrowserContent() {
 
                                         TextButton(
                                             onClick = {
+                                                sessionManager.pauseAllMedia()
                                                 MediaUtils.playFile(
                                                     source = stream.url,
                                                     context = context,
