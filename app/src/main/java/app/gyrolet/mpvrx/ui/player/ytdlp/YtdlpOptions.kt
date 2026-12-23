@@ -105,7 +105,7 @@ object YtdlpOptionsBuilder {
     settings.referer.ifNotBlank { add("referer", it) }
     settings.javascriptRuntime.ifNotBlank { add("js-runtimes", it) }
     settings.proxy.ifNotBlank { add("proxy", it) }
-    settings.extractorArgs.ifNotBlank { add("extractor-args", it) }
+    add("extractor-args", settings.extractorArgs.ifBlank { "youtube:player_client=android_vr" })
     if (settings.geoBypass) add("geo-bypass")
     if (settings.liveFromStart) add("live-from-start")
     when (settings.playlistMode) {
