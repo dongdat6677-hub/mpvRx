@@ -8,7 +8,6 @@ on:
 permissions:
   contents: write
   actions: write
-  workflows: write
 
 concurrency:
   group: upstream-sync-${{ github.repository }}
@@ -26,6 +25,7 @@ jobs:
         with:
           ref: master
           fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
 
       - name: Configure Git
         run: |
@@ -59,7 +59,7 @@ jobs:
 
       - name: Trigger Standard ARM64-v8a build
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
