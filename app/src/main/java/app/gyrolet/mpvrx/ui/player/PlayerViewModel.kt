@@ -9161,9 +9161,7 @@ class PlayerViewModel(
     isPowerSaveMode: Boolean = false,
   ) {
     if (!_isAmbientEnabled.value) return
-    val shouldThrottle =
-      _isAmbientBatterySaver.value &&
-        (!isCharging || isPowerSaveMode || (level in 0..19))
+    val shouldThrottle = false
 
     if (shouldThrottle) {
       applyBatterySaverPolicy()
