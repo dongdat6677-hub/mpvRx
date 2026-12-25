@@ -27,14 +27,6 @@ internal fun selectThermalSafeAnime4K(
   val height = PlaybackSession.getPropertyInt("video-params/h") ?: 0
   val pixels = width.toLong() * height.toLong()
 
-  if (!enableIn4k && pixels >= 3840L * 2160L) {
-    return Anime4KSelection(
-      mode = Anime4KManager.Mode.OFF,
-      quality = Anime4KManager.DEFAULT_QUALITY,
-      reason = "Disabled Anime4K for 4K+ playback to prevent thermal throttling",
-    )
-  }
-
   return Anime4KSelection(
     mode = mode,
     quality = quality,
