@@ -592,7 +592,6 @@ fun PlayerSheets(
         onDismissRequest = onDismissRequest,
         speedControlEnabled = "speed" !in configOwnedOptions,
         pitchCorrectionEnabled = "audio-pitch-correction" !in configOwnedOptions,
-        skipSilenceEnabled = "af" !in configOwnedOptions,
       )
     }
 
@@ -617,6 +616,8 @@ fun PlayerSheets(
       val advancedZoomEnabled by viewModel.advancedZoomEnabled.composeCollectAsState()
       val videoScaleX by viewModel.videoScaleX.composeCollectAsState()
       val videoScaleY by viewModel.videoScaleY.composeCollectAsState()
+      val videoPanX by viewModel.videoPanX.composeCollectAsState()
+      val videoPanY by viewModel.videoPanY.composeCollectAsState()
       val customRatios =
         customRatiosSet.mapNotNull { str ->
           val parts = str.split("|")
@@ -656,6 +657,11 @@ fun PlayerSheets(
         onScaleXChange = viewModel::setVideoScaleX,
         onScaleYChange = viewModel::setVideoScaleY,
         onResetAdvancedZoom = viewModel::resetAdvancedZoom,
+        videoPanX = videoPanX,
+        videoPanY = videoPanY,
+        onPanXChange = { viewModel.setVideoPan(it, videoPanY) },
+        onPanYChange = { viewModel.setVideoPan(videoPanX, it) },
+        panControlEnabled = setOf("video-pan-x", "video-pan-y").any { it !in configOwnedOptions },
         onDismissRequest = onDismissRequest,
       )
     }

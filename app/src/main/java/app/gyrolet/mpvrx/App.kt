@@ -39,6 +39,7 @@ import app.gyrolet.mpvrx.presentation.crash.AppLogFile
 import app.gyrolet.mpvrx.presentation.crash.AppLogging
 import app.gyrolet.mpvrx.presentation.crash.CrashMonitor
 import app.gyrolet.mpvrx.presentation.crash.LogcatTap
+import app.gyrolet.mpvrx.presentation.crash.UiDiagnostics
 import app.gyrolet.mpvrx.remote.TvInputDispatcher
 import app.gyrolet.mpvrx.remote.TvRemoteServer
 import app.gyrolet.mpvrx.repository.NetworkRepository
@@ -208,6 +209,7 @@ class App :
         .distinctUntilChanged()
         .collect { LogcatTap.setEnabled(it) }
     }
+    UiDiagnostics.init(this, applicationScope, advancedPreferences)
     registerActivityLifecycleCallbacks(this)
     if (BuildConfig.ENABLE_UPDATE_FEATURE) {
       applicationScope.launch(Dispatchers.IO) {
@@ -374,6 +376,7 @@ class App :
   }
 
   override fun onActivityStarted(activity: Activity) {
+    UiDiagnostics.onActivityStarted(activity.javaClass.simpleName ?: activity.javaClass.name)
     isInForeground = true
     if (activity is PlayerActivity) PlaybackPerformanceTrace.mark("PLAYER_ACTIVITY_STARTED")
     if (startedActivityCount++ == 0) {
@@ -387,6 +390,7 @@ class App :
   }
 
   override fun onActivityStopped(activity: Activity) {
+    UiDiagnostics.onActivityStopped(activity.javaClass.simpleName ?: activity.javaClass.name)
     if (activity is PlayerActivity) PlaybackPerformanceTrace.mark("PLAYER_ACTIVITY_STOPPED")
     startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
     if (startedActivityCount == 0 && !activity.isChangingConfigurations) {
@@ -454,6 +458,7 @@ class App :
   }
 
   override fun onActivityResumed(activity: Activity) {
+    UiDiagnostics.onActivityResumed(activity.javaClass.simpleName ?: activity.javaClass.name)
     TvInputDispatcher.onActivityResumed(activity)
     if (BuildConfig.ENABLE_UPDATE_FEATURE) {
       applicationScope.launch(Dispatchers.IO) {
@@ -486,6 +491,7 @@ class App :
   }
 
   override fun onActivityPaused(activity: Activity) {
+    UiDiagnostics.onActivityPaused(activity.javaClass.simpleName ?: activity.javaClass.name)
     TvInputDispatcher.onActivityPaused(activity)
   }
 

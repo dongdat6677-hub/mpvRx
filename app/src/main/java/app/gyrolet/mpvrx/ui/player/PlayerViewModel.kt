@@ -43,7 +43,6 @@ import app.gyrolet.mpvrx.domain.syncplay.SyncplayPlaybackState
 import app.gyrolet.mpvrx.domain.torrent.TorrentStreamingState
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AudioChannels
-import app.gyrolet.mpvrx.preferences.AudioNightMode
 import app.gyrolet.mpvrx.preferences.AudioPassthrough
 import app.gyrolet.mpvrx.preferences.AudioPreferences
 import app.gyrolet.mpvrx.preferences.DecoderPreferences
@@ -2264,18 +2263,6 @@ class PlayerViewModel(
       filterList.add("lavfi=[acompressor=threshold=-20dB:ratio=4:attack=5:release=50:makeup=2]")
     }
 
-    // Night mode lifts quiet dialogue and ambience. The threshold is derived from the makeup
-    // gain so full-scale peaks come out unchanged; no lookahead, so audio stays in sync.
-    val nightMode = audioPreferences.nightMode.get()
-    if (nightMode != AudioNightMode.OFF) {
-      val makeupGain = Math.pow(10.0, nightMode.makeupDb / 20.0).toFloat()
-      filterList.add(
-        "lavfi=[acompressor=threshold=${formatEqualizerNumber(nightMode.thresholdDb)}dB:" +
-          "ratio=${formatEqualizerNumber(nightMode.ratio)}:attack=20:release=250:" +
-          "makeup=${formatEqualizerNumber(makeupGain)}]",
-      )
-    }
-
     // 3. Volume Normalization (dynaudnorm)
     if (audioPreferences.volumeNormalization.get()) {
       filterList.add("dynaudnorm")
@@ -2307,13 +2294,6 @@ class PlayerViewModel(
           }
         filterList.add("lavfi=[$graph]")
       }
-    }
-
-    // Amplification is deliberately after the tone controls: it is the final trim before the
-    // device, separate from mpv's own volume so it can be remembered across files.
-    val amplificationDb = audioPreferences.amplificationDb.get().coerceIn(0, 12)
-    if (amplificationDb > 0) {
-      filterList.add("volume=volume=$amplificationDb" + "dB")
     }
 
     val afString = filterList.joinToString(",")
@@ -3324,10 +3304,8 @@ class PlayerViewModel(
       combine(
         audioPreferences.volumeNormalization.changes(),
         audioPreferences.drcEnabled.changes(),
-        audioPreferences.nightMode.changes(),
-        audioPreferences.amplificationDb.changes(),
         audioPreferences.audioChannels.changes(),
-      ) { _, _, _, _, _ -> }
+      ) { _, _, _ -> }
         // Re-sending the unchanged filter chain to a playing core rebuilds it and audibly hiccups.
         .drop(if (hostedInBrowser) 1 else 0)
         .collect {
@@ -6596,7 +6574,7 @@ class PlayerViewModel(
           // Unlike setting time-pos, `seek` lets mpv show a frame from each spot before taking the next one.
           // A seek from another path voids this one; that check runs under the native lock, so this
           // seek can never land after it. A newer scrub target merely follows this one. Mode follows
-          // Rex seekTo: exact only for precise seeking or clips under 2 minutes, keyframes otherwise.
+          // Preview keyframes while dragging. Decode to the precise position only on release.
           val sent =
             needsSeek &&
               if (seek.toEnd) {
@@ -6613,7 +6591,7 @@ class PlayerViewModel(
                   { seek.epoch == scrubEpoch.get() },
                   "seek",
                   seek.target.toString(),
-                  if (shouldUsePreciseSeeking(cachedDurationSeconds)) "absolute+exact" else "absolute+keyframes",
+                  if (seek.isFinal && shouldUsePreciseSeeking(cachedDurationSeconds)) "absolute+exact" else "absolute+keyframes",
                 )
               }
           if (sent) lastSentAtMs = android.os.SystemClock.uptimeMillis()
@@ -7250,6 +7228,7 @@ class PlayerViewModel(
   fun resetAdvancedZoom() {
     setVideoScaleX(1f)
     setVideoScaleY(1f)
+    resetVideoPan()
   }
 
   /** Re-applies the advanced-zoom scales to mpv, or the neutral 1.0 when disabled. */
