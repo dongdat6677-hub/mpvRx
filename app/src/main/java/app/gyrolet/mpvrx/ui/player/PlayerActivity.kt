@@ -2865,6 +2865,7 @@ class PlayerActivity :
 
   override fun onStart() {
     super.onStart()
+    app.gyrolet.mpvrx.utils.device.AdbPerformance.start()
     playbackActivityStarted = true
     if (::pipHelper.isInitialized && ownsPlaybackSession()) pipHelper.onStart()
     onPlaybackStarted()
