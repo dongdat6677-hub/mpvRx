@@ -520,7 +520,6 @@
   <string name="crash_screen_report_id">崩溃 ID：%1$s</string>
   <string name="crash_screen_reset_confirm">这将永久删除应用数据库，包括播放历史、播放列表和媒体库设置。不会删除媒体文件。重置不一定能解决崩溃问题。</string>
   <string name="crash_screen_reset_failed">无法重置数据库，未尝试重新启动。</string>
-  <string name="timer_picker_enter_timer">输入时间</string>
   <string name="timer_title">睡眠定时器</string>
   <string name="timer_remaining">剩余 %s</string>
     <string name="timer_one_hour_short">1 小时</string>
@@ -960,8 +959,8 @@
   <string name="hdr_mode_linear_passthrough">线性直通 (hdr-toys)</string>
   <string name="hdr_mode_linear_passthrough_short">线性直通</string>
   <string name="hdr_mode_linear_passthrough_description">向此屏幕输出 HDR。hdr-toys 的 Astra 会先按屏幕峰值亮度对每个视频进行色调映射。需要 gpu-next 和 Vulkan。</string>
-  <string name="hdr_mode_bt2100_pq_description">采用 Astra 色调映射和 Bottosson 色域映射的 HDR10 风格 PQ</string>
-  <string name="hdr_mode_bt2100_hlg_description">通过 hdr-toys 的 Astra 和 Bottosson 着色器链实现 HLG HDR</string>
+  <string name="hdr_mode_bt2100_pq_description">采用 Astra 色调映射和 Flores 色域映射的 HDR10 风格 PQ</string>
+  <string name="hdr_mode_bt2100_hlg_description">通过 hdr-toys 的 Astra 和 Flores 着色器链实现 HLG HDR</string>
   <string name="hdr_mode_bt2020_description">使用 hdr-toys 色域映射进行 BT.2020 / BT.1886 转换</string>
   <string name="hdr_mode_linear">线性 HDR</string>
   <string name="hdr_mode_linear_short">线性</string>

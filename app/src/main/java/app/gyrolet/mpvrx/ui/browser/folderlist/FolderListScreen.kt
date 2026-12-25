@@ -44,14 +44,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButtonMenu
-import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleFloatingActionButton
-import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
@@ -127,6 +124,9 @@ import app.gyrolet.mpvrx.ui.browser.dialogs.FolderTransfer
 import app.gyrolet.mpvrx.ui.browser.dialogs.RenameDialog
 import app.gyrolet.mpvrx.ui.browser.dialogs.rememberBrowserSortDialogOpen
 import app.gyrolet.mpvrx.ui.browser.dialogs.rememberSelectionInfoAction
+import app.gyrolet.mpvrx.ui.browser.fab.AppFabMenuItem
+import app.gyrolet.mpvrx.ui.browser.fab.AppToggleFab
+import app.gyrolet.mpvrx.ui.browser.fab.AppToggleFabIcon
 import app.gyrolet.mpvrx.ui.browser.fab.FabPlacement
 import app.gyrolet.mpvrx.ui.browser.fab.FabScrollHelper
 import app.gyrolet.mpvrx.ui.browser.filesystem.FileSystemBrowserRootScreen
@@ -1012,88 +1012,45 @@ object FolderListScreen : Screen {
                                   ?: lastPlayed.fileName.takeIf { it.isNotBlank() },
                             )
                           } else {
-                            RecentlyPlayedOps.showNothingToResume(audio = audioOnly)
+                            BlacklistScope.VIDEO_ONLY
                           }
-                        }
-                      } else {
-                        isFabExpanded.value = !isFabExpanded.value
-                      }
-                    },
-                  ) {
-                    val imageVector by remember {
-                      derivedStateOf {
-                        if (checkedProgress > 0.5f &&
-                          !quickPlayFabDirect
-                        ) {
-                          Icons.RoundedFilled.Close
-                        } else {
-                          Icons.RoundedFilled.PlayArrow
-                        }
-                      }
-                    }
-                    Icon(
-                      imageVector = imageVector,
-                      contentDescription = null,
-                      modifier = Modifier.animateIcon({ if (quickPlayFabDirect) 0f else checkedProgress }),
-                    )
-                  }
-                }
-              },
-            ) {
-              if (!quickPlayFabDirect) {
-                FloatingActionButtonMenuItem(
-                  onClick = {
-                    isFabExpanded.value = false
-                    filePicker.launch(if (audioOnly) arrayOf("audio/*") else FileTypeUtils.videoPickerMimeTypes())
-                  },
-                  icon = { Icon(Icons.RoundedFilled.FileOpen, contentDescription = null) },
-                  text = {
-                    Text(
-                      text =
-                        androidx.compose.ui.res
-                          .stringResource(app.gyrolet.mpvrx.R.string.ui_open_file),
-                    )
-                  },
-                )
-
-                FloatingActionButtonMenuItem(
-                  onClick = {
-                    isFabExpanded.value = false
-                    coroutineScope.launch {
-                      val lastPlayed = RecentlyPlayedOps.getLastPlayedEntity(audio = audioOnly)
-                      if (lastPlayed != null) {
-                        MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
-                      } else {
-                        RecentlyPlayedOps.showNothingToResume(audio = audioOnly)
+                        foldersPreferences.addBlacklistedFolders(paths, scope)
+                        selectionManager.clear()
+                        viewModel.refresh()
+                        app.gyrolet.mpvrx.ui.components.AppToast
+                          .makeText(
+                            context,
+                            foldersBlacklistedMessage,
+                            app.gyrolet.mpvrx.ui.components.AppToast.LENGTH_SHORT,
+                          ).show()
                       }
                     }
                   },
-                  icon = { Icon(Icons.RoundedFilled.History, contentDescription = null) },
-                  text = {
-                    Text(
-                      text =
-                        androidx.compose.ui.res.stringResource(
-                          app.gyrolet.mpvrx.R.string.pref_advanced_enable_recently_played_title,
-                        ),
-                    )
+                onDeleteClick = null,
+                onSelectAll = {
+                  if (isSearchSelectionMode) searchVideoSelectionManager.selectAll() else selectionManager.selectAll()
+                },
+                onInvertSelection = {
+                  if (isSearchSelectionMode) searchVideoSelectionManager.invertSelection() else selectionManager.invertSelection()
+                },
+                onDeselectAll = {
+                  if (isSearchSelectionMode) searchVideoSelectionManager.clear() else selectionManager.clear()
+                },
+                onMoveToSecureClick =
+                  if (isSearchSelectionMode) {
+                    null
+                  } else {
+                    {
+                      if (!secureFolderPreferences.isPinSet()) {
+                        backstack.navigateTo(SecureFolderGateScreen)
+                      } else if (secureFolderPreferences.dontAskBeforeMove.get()) {
+                        moveSelectedFoldersToSecureFolder()
+                      } else {
+                        moveToSecureConfirmOpen.value = true
+                      }
+                    }
                   },
-                )
-
-                FloatingActionButtonMenuItem(
-                  onClick = {
-                    isFabExpanded.value = false
-                    showLinkDialog.value = true
-                  },
-                  icon = { Icon(Icons.RoundedFilled.Link, contentDescription = null) },
-                  text = {
-                    Text(
-                      text =
-                        androidx.compose.ui.res
-                          .stringResource(app.gyrolet.mpvrx.R.string.ui_open_link),
-                    )
-                  },
-                )
-              }
+              )
             }
           },
         ) { padding ->
@@ -1242,12 +1199,142 @@ object FolderListScreen : Screen {
                 modifier = Modifier,
               )
             }
-
-            FabScrollHelper.FabScrim(
-              visible = isFabExpanded.value && !quickPlayFabDirect,
-              onDismiss = { isFabExpanded.value = false },
-            )
           }
+        }
+
+        FabScrollHelper.FabScrim(
+          visible = isFabExpanded.value && !quickPlayFabDirect,
+          onDismiss = { isFabExpanded.value = false },
+        )
+
+        val isFabShouldBeVisible =
+            showQuickPlayFab &&
+              !selectionManager.isInSelectionMode &&
+              !isSearchSelectionMode &&
+              isFabVisible.value &&
+              !app.gyrolet.mpvrx.ui.browser.MainScreen
+                .getPermissionDeniedState() &&
+              !(isDualPaneActive && selectedFolderBucketId != null)
+          val menuVisible = isFabExpanded.value && !quickPlayFabDirect
+
+          FloatingActionButtonMenu(
+            modifier =
+              Modifier
+                .align(Alignment.BottomEnd)
+                .then(FabPlacement.overlayMenu()),
+            expanded = menuVisible,
+            button = {
+              TooltipBox(
+                positionProvider =
+                  TooltipDefaults.rememberTooltipPositionProvider(
+                    if (menuVisible) TooltipAnchorPosition.Start else TooltipAnchorPosition.Above,
+                  ),
+                tooltip = {
+                  PlainTooltip {
+                    Text(
+                      androidx.compose.ui.res
+                        .stringResource(app.gyrolet.mpvrx.R.string.ui_toggle_menu),
+                    )
+                  }
+                },
+                state = rememberTooltipState(),
+              ) {
+                AppToggleFab(
+                  modifier =
+                    Modifier
+                      .animateFloatingActionButton(
+                        visible = isFabShouldBeVisible,
+                        alignment = Alignment.BottomEnd,
+                      ).focusableWhen(isFabShouldBeVisible),
+                  checked = menuVisible,
+                  onCheckedChange = {
+                    if (quickPlayFabDirect) {
+                      coroutineScope.launch {
+                        val lastPlayed =
+                          app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
+                            .getLastPlayedEntity(audio = audioOnly)
+                        if (lastPlayed != null) {
+                          MediaUtils.playFile(
+                            source = lastPlayed.filePath,
+                            context = context,
+                            launchSource = "quick_play_fab",
+                            title =
+                              lastPlayed.videoTitle?.takeIf { it.isNotBlank() }
+                                ?: lastPlayed.fileName.takeIf { it.isNotBlank() },
+                          )
+                        } else {
+                          RecentlyPlayedOps.showNothingToResume(audio = audioOnly)
+                        }
+                      }
+                    } else {
+                      isFabExpanded.value = !isFabExpanded.value
+                    }
+                  },
+                ) { checkedProgress ->
+                  val showClose = checkedProgress > 0.5f && !quickPlayFabDirect
+                  AppToggleFabIcon(
+                    imageVector = if (showClose) Icons.RoundedFilled.Close else Icons.RoundedFilled.PlayArrow,
+                    checkedProgress = checkedProgress,
+                    enabled = !quickPlayFabDirect,
+                  )
+                }
+              }
+            },
+          ) {
+            if (!quickPlayFabDirect) {
+              AppFabMenuItem(
+                onClick = {
+                  isFabExpanded.value = false
+                  filePicker.launch(if (audioOnly) arrayOf("audio/*") else FileTypeUtils.videoPickerMimeTypes())
+                },
+                icon = { Icon(Icons.RoundedFilled.FileOpen, contentDescription = null) },
+                text = {
+                  Text(
+                    text =
+                      androidx.compose.ui.res
+                        .stringResource(app.gyrolet.mpvrx.R.string.ui_open_file),
+                  )
+                },
+              )
+
+              AppFabMenuItem(
+                onClick = {
+                  isFabExpanded.value = false
+                  coroutineScope.launch {
+                    val lastPlayed = RecentlyPlayedOps.getLastPlayedEntity(audio = audioOnly)
+                    if (lastPlayed != null) {
+                      MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                    } else {
+                      RecentlyPlayedOps.showNothingToResume(audio = audioOnly)
+                    }
+                  }
+                },
+                icon = { Icon(Icons.RoundedFilled.History, contentDescription = null) },
+                text = {
+                  Text(
+                    text =
+                      androidx.compose.ui.res.stringResource(
+                        app.gyrolet.mpvrx.R.string.pref_advanced_enable_recently_played_title,
+                      ),
+                  )
+                },
+              )
+
+              AppFabMenuItem(
+                onClick = {
+                  isFabExpanded.value = false
+                  showLinkDialog.value = true
+                },
+                icon = { Icon(Icons.RoundedFilled.Link, contentDescription = null) },
+                text = {
+                  Text(
+                    text =
+                      androidx.compose.ui.res
+                        .stringResource(app.gyrolet.mpvrx.R.string.ui_open_link),
+                  )
+                },
+              )
+            }
         }
 
         // Independent Floating Bottom Bar - positioned at absolute bottom
@@ -1275,7 +1362,7 @@ object FolderListScreen : Screen {
         ) {
           BrowserBottomBar(
             backdrop = bottomBarBackdrop,
-            isSelectionMode = selectionManager.isInSelectionMode,
+            isSelectionMode = selectionManager.isInSelectionMode || isSearchSelectionMode,
             onCopyClick = {
               operationType.value = CopyPasteOps.OperationType.Copy
               if (CopyPasteOps.canUseDirectFileOperations()) {

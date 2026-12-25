@@ -614,7 +614,6 @@
   <string name="crash_screen_report_id">Ідентифікатор збою: %1$s</string>
   <string name="crash_screen_reset_confirm">Це назавжди видалить базу даних додатка, зокрема історію відтворення, списки відтворення та налаштування медіатеки. Самі медіафайли видалено не буде. Скидання може не усунути збій.</string>
   <string name="crash_screen_reset_failed">Не вдалося скинути базу даних. Перезапуск не виконувався.</string>
-  <string name="timer_picker_enter_timer">Введіть час</string>
   <string name="timer_title">Таймер сну</string>
   <string name="timer_remaining">Залишилося: %s</string>
     <string name="timer_one_hour_short">1 год</string>
@@ -1072,8 +1071,8 @@
   <string name="hdr_mode_linear_passthrough">Лінійний прямий вивід (hdr-toys)</string>
   <string name="hdr_mode_linear_passthrough_short">Лінійний прямий вивід</string>
   <string name="hdr_mode_linear_passthrough_description">Виводить HDR на цей екран. Спершу Astra з hdr-toys підлаштовує кожне відео під пікову яскравість екрана. Потрібен gpu-next з Vulkan.</string>
-  <string name="hdr_mode_bt2100_pq_description">PQ у стилі HDR10 з тональним відображенням Astra та колірним охопленням Bottosson</string>
-  <string name="hdr_mode_bt2100_hlg_description">HLG HDR через ланцюжок шейдерів hdr-toys Astra та Bottosson</string>
+  <string name="hdr_mode_bt2100_pq_description">PQ у стилі HDR10 з тональним відображенням Astra та колірним охопленням Flores</string>
+  <string name="hdr_mode_bt2100_hlg_description">HLG HDR через ланцюжок шейдерів hdr-toys Astra та Flores</string>
   <string name="hdr_mode_bt2020_description">Перетворення BT.2020 / BT.1886 з використанням охоплення hdr-toys</string>
   <string name="hdr_mode_linear">Лінійний HDR</string>
   <string name="hdr_mode_linear_short">Лінійний</string>

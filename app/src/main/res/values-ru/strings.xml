@@ -520,7 +520,6 @@
   <string name="crash_screen_report_id">ID сбоя: %1$s</string>
   <string name="crash_screen_reset_confirm">База данных приложения будет удалена безвозвратно, включая историю воспроизведения, плейлисты и настройки библиотеки. Медиафайлы не удаляются. Сброс может не устранить сбой.</string>
   <string name="crash_screen_reset_failed">Не удалось сбросить базу данных. Перезапуск не выполнялся.</string>
-  <string name="timer_picker_enter_timer">Введите время</string>
   <string name="timer_title">Таймер сна</string>
   <string name="timer_remaining">Осталось %s</string>
     <string name="timer_one_hour_short">1 ч</string>
@@ -968,8 +967,8 @@
   <string name="hdr_mode_linear_passthrough">Линейный прямой вывод (hdr-toys)</string>
   <string name="hdr_mode_linear_passthrough_short">Линейный прямой вывод</string>
   <string name="hdr_mode_linear_passthrough_description">Выводит HDR на этот экран. Сначала Astra из hdr-toys приводит каждое видео к пиковой яркости экрана. Нужен gpu-next с Vulkan.</string>
-  <string name="hdr_mode_bt2100_pq_description">PQ в стиле HDR10 с тональным отображением Astra и преобразованием гаммы Bottosson</string>
-  <string name="hdr_mode_bt2100_hlg_description">HLG HDR через цепочку шейдеров Astra и Bottosson из hdr-toys</string>
+  <string name="hdr_mode_bt2100_pq_description">PQ в стиле HDR10 с тональным отображением Astra и преобразованием гаммы Flores</string>
+  <string name="hdr_mode_bt2100_hlg_description">HLG HDR через цепочку шейдеров Astra и Flores из hdr-toys</string>
   <string name="hdr_mode_bt2020_description">Преобразование BT.2020 / BT.1886 с отображением гаммы hdr-toys</string>
   <string name="hdr_mode_linear">Линейный HDR</string>
   <string name="hdr_mode_linear_short">Линейный</string>
