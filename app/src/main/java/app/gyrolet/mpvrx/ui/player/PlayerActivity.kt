@@ -2667,6 +2667,7 @@ class PlayerActivity :
   }
 
   override fun onStop() {
+    app.gyrolet.mpvrx.utils.device.AdbPerformance.stop()
     playbackActivityStarted = false
     rendererAfterUnlockJob?.cancel()
     releaseRendererRecoveryWakeLock()
