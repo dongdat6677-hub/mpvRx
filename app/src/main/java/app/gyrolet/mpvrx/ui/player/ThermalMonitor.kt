@@ -97,13 +97,7 @@ object ThermalMonitor {
   fun clampAmbientSampleBudget(
     baselineBudget: Int,
     headroom: Float,
-  ): Int =
-    when {
-      headroom < 0.40f -> baselineBudget.coerceAtMost(4)
-      headroom < 0.60f -> baselineBudget.coerceAtMost(8)
-      headroom < 0.80f -> baselineBudget.coerceAtMost(12)
-      else -> baselineBudget
-    }
+  ): Int = baselineBudget
 
   /**
    * Returns **true** when the device's thermal state is severe enough that
