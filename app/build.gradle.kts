@@ -399,6 +399,8 @@ tasks.configureEach {
 configurations.configureEach {
   // AndroidX pulls ProfileInstaller in only to install those profiles.
   exclude(group = "androidx.profileinstaller", module = "profileinstaller")
+  // libadb brings a second BouncyCastle; the app already ships jdk18on.
+  exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
 }
 
 dependencies {
