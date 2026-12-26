@@ -103,8 +103,11 @@ object AdbPerformance {
                 "Override size: 1440x3200" in it
             },
             setting("system", "power_mode", "high"),
-            setting("system", "peak_refresh_rate", "120.0"),
-            setting("system", "min_refresh_rate", "120.0"),
+            setting("secure", "miui_refresh_rate", "1"),
+            setting("system", "peak_refresh_rate", "1"),
+            setting("system", "min_refresh_rate", "1"),
+            setting("system", "max_refresh_rate", "1"),
+            setting("system", "user_refresh_rate", "1"),
             setting("system", "screen_paper_mode_enabled", "0"),
             setting("secure", "night_display_activated", "0"),
             setting("global", "low_power", "0"),
