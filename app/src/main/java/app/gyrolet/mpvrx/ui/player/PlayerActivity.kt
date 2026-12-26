@@ -2683,7 +2683,6 @@ class PlayerActivity :
   }
 
   override fun onStop() {
-    app.gyrolet.mpvrx.utils.device.AdbPerformance.stop()
     playbackActivityStarted = false
     rendererAfterUnlockJob?.cancel()
     releaseRendererRecoveryWakeLock()
@@ -2882,7 +2881,6 @@ class PlayerActivity :
 
   override fun onStart() {
     super.onStart()
-    app.gyrolet.mpvrx.utils.device.AdbPerformance.start()
     playbackActivityStarted = true
     if (::pipHelper.isInitialized && ownsPlaybackSession()) pipHelper.onStart()
     onPlaybackStarted()

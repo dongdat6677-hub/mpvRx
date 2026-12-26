@@ -103,6 +103,3 @@
     java.lang.Object readResolve();
 }
 
--keep class io.github.muntashirakon.** { *; }
--keep class android.sun.** { *; }
--keep class org.conscrypt.** { *; }

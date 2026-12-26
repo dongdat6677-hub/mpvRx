@@ -144,7 +144,6 @@ class App :
   @OptIn(ExperimentalComposeUiApi::class)
   override fun onCreate() {
     super.onCreate()
-    app.gyrolet.mpvrx.utils.device.AdbPerformance.init(this)
     app.gyrolet.mpvrx.utils.device.DevicePerformance
       .init(this)
 

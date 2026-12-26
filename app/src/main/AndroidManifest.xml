@@ -13,9 +13,6 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission
-    android:name="android.permission.WRITE_SECURE_SETTINGS"
-    tools:ignore="ProtectedPermissions" />
-    <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29"
         tools:ignore="ScopedStorage" />
@@ -32,7 +29,6 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     
     <!-- RECORD_AUDIO supports optional audio visualization; multicast supports casting.
          Neither permission should make its hardware a Google Play installation requirement. -->
@@ -1694,32 +1690,5 @@
             </intent-filter>
         </receiver>
         
-        <activity
-            android:name=".utils.device.AdbPairActivity"
-            android:label="mpvRx ADB"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
-        <service
-            android:name=".utils.device.AdbGuardService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-        <property
-            android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-            android:value="Keep user-selected performance settings applied" />
-        </service>
-
-        <receiver
-            android:name=".utils.device.AdbBootReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
     </application>
 </manifest>

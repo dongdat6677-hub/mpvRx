@@ -399,14 +399,9 @@ tasks.configureEach {
 configurations.configureEach {
   // AndroidX pulls ProfileInstaller in only to install those profiles.
   exclude(group = "androidx.profileinstaller", module = "profileinstaller")
-  // libadb brings a second BouncyCastle; the app already ships jdk18on.
-  exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
 }
 
 dependencies {
-  implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
-  implementation("com.github.MuntashirAkon:sun-security-android:1.1")
-  implementation("org.conscrypt:conscrypt-android:2.5.3")
   implementation("io.github.kyant0:taglib:1.0.6")
   implementation(libs.androidx.activity.compose)
   implementation(platform(libs.androidx.compose.bom))
