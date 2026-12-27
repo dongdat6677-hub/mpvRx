@@ -15,7 +15,6 @@ import android.view.Display
 import androidx.annotation.StringRes
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.hdr.HdrToysProfile
-import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
 
 /**
  * Available HDR screen output modes.
@@ -23,7 +22,7 @@ import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
  * Every mode below owns the mpv HDR/color-output state needed by its pipeline. Linear HDR requires
  * inverse tone mapping with the saved algorithm. Other modes use their own tone mapping.
  *
- * - [OFF]                — restore mpv's normal automatic SDR/HDR handling.
+ * - [OFF]                — leave native profile/config options alone, except the FongMi PQ correction.
  * - [LINEAR_PASSTHROUGH] — hdr-toys pipeline that sends PQ HDR to an HDR display.
  * - [BT_2100_PQ]         — HDR10 hdr-toys pipeline.
  * - [BT_2100_HLG]        — HLG hdr-toys pipeline.
@@ -155,14 +154,17 @@ internal fun hdrScreenOutputSettings(
 ): List<Pair<String, String>> {
   val settings =
     when (mode) {
-      HdrScreenMode.OFF -> offSettings(nativePq)
+      HdrScreenMode.OFF -> nativeHdrSettings(nativePq)
       HdrScreenMode.LINEAR -> linearHdrSettings(algorithm)
       else -> hdrToysSettings(checkNotNull(mode.hdrToysProfile), displayPeakNits)
     }
 
-  // Defensive invariant for future modes: never allow a partial color-state profile to ship.
-  check(settings.map { it.first }.toSet() == HDR_OWNED_PROPERTIES.toSet()) {
-    "Incomplete HDR output settings for $mode"
+  // Explicit modes still own a complete color profile. OFF only requests the small
+  // native-PQ correction; all other options must remain governed by mpv's profile/config.
+  if (mode != HdrScreenMode.OFF) {
+    check(settings.map { it.first }.toSet() == HDR_OWNED_PROPERTIES.toSet()) {
+      "Incomplete HDR output settings for $mode"
+    }
   }
   return settings
 }
@@ -192,20 +194,24 @@ private fun commonSettings(
     "glsl-shader-opts" to shaderOptions,
   )
 
-private fun offSettings(nativePq: Boolean): List<Pair<String, String>> =
-  commonSettings(
-    // Negotiate a PQ swapchain but keep modest highlight headroom over 203-nit white.
-    // Source passthrough alone leaves all highlight mapping to the compositor.
-    targetColorspaceHint = if (nativePq) "yes" else "auto",
-    targetColorspaceHintMode = if (!nativePq && FongMiMpv.isBuildSupported) "source" else "target",
-    targetPrim = if (nativePq) "bt.2020" else "auto",
-    targetTrc = if (nativePq) "pq" else "auto",
-    targetPeak = if (nativePq) "250" else "auto",
-    toneMapping = if (nativePq) "spline" else "auto",
-    inverseToneMapping = "no",
-    hdrComputePeak = "auto",
-    shaderOptions = "",
-  )
+private fun nativeHdrSettings(nativePq: Boolean): List<Pair<String, String>> =
+  if (nativePq) {
+    // Keep the FongMi native PQ highlight correction, but do not turn on GPU peak detection
+    // or rewrite unrelated options. E.g. mpv's fast profile deliberately disables peak detection.
+    listOf(
+      "target-colorspace-hint" to "yes",
+      "target-colorspace-hint-mode" to "target",
+      "target-prim" to "bt.2020",
+      "target-trc" to "pq",
+      "target-peak" to "250",
+      "tone-mapping" to "spline",
+      "inverse-tone-mapping" to "no",
+    )
+  } else {
+    // No app HDR mode means no app color profile. In particular, don't replace a user's
+    // mpv.conf/profile peak detection or shader options with our own "auto" defaults.
+    emptyList()
+  }
 
 private fun hdrToysSettings(
   profile: HdrToysProfile,
@@ -259,24 +265,10 @@ internal data class HdrPreview(
   val algorithm: LinearToneMap = LinearToneMap.Clip,
 )
 
-/** Apply HDR settings as mpv init-time options (before playback starts). */
-internal fun applyHdrScreenOutputOptions(
-  mode: HdrScreenMode,
-  displayPeakNits: Int,
-  boostSdrToHdr: Boolean = false,
-  algorithm: LinearToneMap,
-) {
-  hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr, algorithm = algorithm).forEach { (property, value) ->
-    PlaybackSession.setOptionString(property, value)
-  }
-}
-
 /**
- * Apply HDR settings during active playback.
- *
- * The settings list is complete for every mode, so transitions between any two modes are
- * idempotent and independent of their previous state. gpu-next marks these options UPDATE_VIDEO,
- * therefore property writes trigger the renderer to rebuild its video output state.
+ * Apply HDR settings after mpv has loaded its native profile and config. The shared core
+ * remembers only options actually changed by the HDR controller, restoring them when released.
+ * This keeps OFF a no-op during ordinary playback and keeps explicit mode transitions reversible.
  */
 internal fun applyHdrScreenOutputProperties(
   mode: HdrScreenMode,
@@ -288,7 +280,7 @@ internal fun applyHdrScreenOutputProperties(
     mode == HdrScreenMode.OFF && FongMiMpv.isBuildSupported &&
       PlaybackSession.videoOutput == "gpu-next" &&
       PlaybackSession.getPropertyString("video-params/gamma") == "pq"
-  val changedOptions =
+  val requestedOptions =
     hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr, nativePq, preview.algorithm)
       .map { (property, value) ->
         property to when {
@@ -297,19 +289,5 @@ internal fun applyHdrScreenOutputProperties(
           else -> value
         }
       }
-      .filter { (property, value) ->
-        !MpvConfigOverridePolicy.isOwnedByMpvConf(property) &&
-          PlaybackSession.getPropertyString(property) != value
-      }
-  if (changedOptions.isEmpty()) return
-
-  // All HDR options are documented mpv properties. A single load-config-file command keeps
-  // the color profile changes together instead of repeatedly crossing JNI and triggering VO
-  // reconfiguration between unrelated intermediate HDR/SDR configurations.
-  val config =
-    changedOptions.joinToString("\n") { (property, value) ->
-      require(value.none { it == '\n' || it == '\r' || it == '\u0000' })
-      "$property=%${value.toByteArray(Charsets.UTF_8).size}%$value"
-    }
-  PlaybackSession.command("load-config-file", "memory://$config")
+  PlaybackSession.applyHdrOutputOptions(requestedOptions)
 }

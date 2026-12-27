@@ -27,6 +27,9 @@ mpvRx bundles the hdr-toys shaders its profiles use, and offers five high-level 
 
 Correct output depends on the source metadata, display capability, Android composition path, and renderer. Compare against the unmodified image before keeping a pipeline enabled globally.
 
+With HDR output turned off, mpvRx leaves the native profile and `mpv.conf` color options in place, including the Fast profile's disabled dynamic peak detection. Turning an explicit HDR mode off restores the options it temporarily changed. FongMi's native PQ highlight correction remains available without forcing dynamic peak detection. No mpv.conf ownership checkbox is needed for efficient normal playback.
+
+
 ## Anime4K
 
 Seven presets are available: Off, A, B, C, A+, B+, and C+. Device-oriented quality choices provide Fast, Balanced, and High tiers. mpvRx can disable Anime4K for high-resolution content and lower its quality under thermal pressure.
