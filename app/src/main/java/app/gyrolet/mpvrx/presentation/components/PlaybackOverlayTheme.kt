@@ -174,11 +174,11 @@ internal fun TrackSheet(
       val padding = PaddingValues(vertical = 8.dp)
       if (maxWidth >= if (hasLanguages) 688.dp else 536.dp) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+          LazyColumn(Modifier.weight(1f), contentPadding = padding, content = adjustments)
+          LazyColumn(Modifier.weight(1f), contentPadding = padding, content = tracks)
           if (hasLanguages) {
             LazyColumn(Modifier.width(152.dp), contentPadding = padding, content = languages)
           }
-          LazyColumn(Modifier.weight(1f), contentPadding = padding, content = tracks)
-          LazyColumn(Modifier.weight(1f), contentPadding = padding, content = adjustments)
         }
       } else {
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = padding) {

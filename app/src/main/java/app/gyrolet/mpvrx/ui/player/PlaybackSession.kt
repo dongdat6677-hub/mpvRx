@@ -159,7 +159,15 @@ class PlaybackProperty<T> internal constructor(
 @Suppress("TooManyFunctions")
 object PlaybackSession : MPVLib.EventObserver {
   private const val TAG = "PlaybackSession"
-  private const val MAIN_THREAD_READ_TIMEOUT_MS = 2_000L
+  // A healthy property read answers in well under a millisecond; 500ms is already
+  // generous headroom. Blocking the main thread longer than this per read queues up
+  // input events behind repeated reads during a stall and ends in an input ANR.
+  private const val MAIN_THREAD_READ_TIMEOUT_MS = 500L
+
+  // After a timed-out read, fail main-thread reads fast for this long instead of
+  // re-blocking on every poll (e.g. once-per-second stats reads) while the core is
+  // still stalled behind the audio thread.
+  private const val MAIN_THREAD_READ_STALL_COOLDOWN_MS = 2_000L
 
   // Video decode failures in one burst before forcing software decoding (#1138), as many as mpv's
   // own hwdec-software-fallback needs. A decoder that rejects every frame fails at the frame rate;
@@ -427,6 +435,7 @@ object PlaybackSession : MPVLib.EventObserver {
 
   private val PAUSED_SURFACE_POSITION_PROPERTIES =
     setOf("time-pos", "percent-pos", "chapter", "edition", "vid", "playlist-pos", "playlist-pos-1")
+  private val PLAYBACK_POSITION_PROPERTIES = setOf("time-pos", "percent-pos", "chapter")
   private val PAUSED_SURFACE_POSITION_COMMANDS = setOf("seek", "revert-seek", "frame-step", "frame-back-step")
   private val PAUSED_SURFACE_PROPERTY_COMMANDS = setOf("set", "add", "multiply", "cycle", "cycle-values")
 
@@ -453,6 +462,7 @@ object PlaybackSession : MPVLib.EventObserver {
       Thread(runnable, "mpv-main-read").apply { isDaemon = true }
     }
   private val stalledMainThreadRead = AtomicReference<Future<*>?>(null)
+  private val mainThreadReadStalledUntilMs = AtomicLong(0L)
   private val advancedPreferences by lazy {
     org.koin.java.KoinJavaComponent
       .get<AdvancedPreferences>(AdvancedPreferences::class.java)
@@ -515,8 +525,12 @@ object PlaybackSession : MPVLib.EventObserver {
   @Volatile
   private var initialized = false
   private var nativeCoreReady = false
+  private val audioVolumeLimit = AudioVolumeLimit()
 
   private var pendingEofSeekGeneration: Long? = null
+  // The accepted EOF can precede the final native time-pos update (or be a settled
+  // scrub without an EOF edge). All saves of that generation must agree it finished.
+  private var completedPlaybackGeneration: Long? = null
   private var applicationContext: Context? = null
   private var desiredVideoOutput = "gpu"
   private var activeCoreConfigurationKey: String? = null
@@ -546,6 +560,9 @@ object PlaybackSession : MPVLib.EventObserver {
   private var startWhenLoadedGeneration: Long? = null
   private var loadedGeneration = 0L
   private var loadedPlaybackItem: PlaybackItem? = null
+
+  @Volatile
+  private var cachedTimelinePositionSeconds: Double? = null
   private var loadedAudiobookDurationMs = 0L
   private var loadedAudiobookEnded = false
   private var speedBeforeAudiobook: Float? = null
@@ -796,6 +813,7 @@ object PlaybackSession : MPVLib.EventObserver {
         failedAutoEqGeneration = null
         autoEqUnavailableState.value = false
         nativeCoreReady = false
+        audioVolumeLimit.reset()
         resetStatisticsState()
         observedProperties.clear()
         suspendedVideoTrack = null
@@ -856,6 +874,8 @@ object PlaybackSession : MPVLib.EventObserver {
           observeProperty(STATISTICS_STATE_PROPERTY, MPVLib.MpvFormat.MPV_FORMAT_NODE)
           observeProperty("audio-params", MPVLib.MpvFormat.MPV_FORMAT_NODE)
           observeProperty("audio-out-params", MPVLib.MpvFormat.MPV_FORMAT_NODE)
+          observeProperty("volume-max", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+          observeProperty("volume", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
           startAutoEqObserverLocked()
           activeCoreConfigurationKey = coreConfigurationKey
           activeUserScriptsKey = userScriptsKey
@@ -1310,7 +1330,7 @@ object PlaybackSession : MPVLib.EventObserver {
         !dolbyVisionFelActiveLocked(direct) &&
         downgradedHwdec != null &&
         selectedVideoTrackIsDolbyVisionProfile7Locked()
-    if (wantsCopy && downgradedHwdec != null) {
+    if (wantsCopy) {
       if (currentHwdec != downgradedHwdec) {
         Log.i(
           TAG,
@@ -1572,6 +1592,43 @@ object PlaybackSession : MPVLib.EventObserver {
             ?.let { toBackendKey + it.removePrefix(fromBackendKey) }
       }
       switched
+    }
+
+  // A forced mediacodec_embed VO cannot be changed by android-set-gpu-output.
+  // FongMi handles live VO option updates by rebuilding the video chain at the current PTS.
+  internal fun switchEmbeddedOutput(vo: String, api: String, gpuContext: String, hwdec: String): Boolean =
+    withReadyCore(false) {
+      if (!FongMiMpv.isBuildSupported || !rendererOutputReady || attachedOsdOwner == null ||
+        MPVLib.getPropertyString("seekable") == "no"
+      ) return@withReadyCore false
+      val previous = desiredVideoOutput
+      val entering = vo == MediaCodecEmbed.VO
+      val options = if (entering) listOf("hwdec") else listOf("gpu-api", "gpu-context", "hwdec")
+      val original = options.associateWith { MPVLib.getPropertyString(it) ?: return@withReadyCore false }
+      fun change(name: String, value: String) {
+        if (MPVLib.getPropertyString(name) != value) MPVLib.setPropertyString(name, value)
+      }
+      val success = runCatching {
+        if (entering) {
+          change("hwdec", Decoder.HWPlus.value)
+        } else {
+          change("gpu-api", api)
+          change("gpu-context", gpuContext)
+        }
+        MPVLib.setPropertyString("vo", vo)
+        if (!entering) change("hwdec", hwdec)
+        MPVLib.getPropertyString("current-vo") == vo
+      }.getOrDefault(false)
+      if (success) {
+        desiredVideoOutput = vo
+        activeCoreConfigurationKey = null
+      } else {
+        runCatching {
+          original.forEach { (name, value) -> change(name, value) }
+          MPVLib.setPropertyString("vo", previous)
+        }
+      }
+      success
     }
 
   fun markBackground() {
@@ -1870,6 +1927,7 @@ object PlaybackSession : MPVLib.EventObserver {
     _videoPanY.value = 0f
     initialized = false
     nativeCoreReady = false
+    audioVolumeLimit.reset()
     streamingOptionsApplied = false
     activeCoreConfigurationKey = null
     activeUserScriptsKey = null
@@ -2207,6 +2265,40 @@ object PlaybackSession : MPVLib.EventObserver {
     }
   }
 
+  // Apply the actual native limit rather than just limiting the music player's UI: the core
+  // and its software volume survive transitions, including background queue advances.
+  private fun applyAudioVolumeLimitLocked(audioOnly: Boolean) {
+    if (!audioOnly) {
+      audioVolumeLimit.leaveAudio()?.let { MPVLib.setPropertyDouble("volume-max", it) }
+      return
+    }
+    val currentMax = MPVLib.getPropertyDouble("volume-max") ?: (100 + audioPreferences.volumeBoostCap.get()).toDouble()
+    val limit = audioVolumeLimit.enterAudio(currentMax)
+    if (currentMax != limit) MPVLib.setPropertyDouble("volume-max", limit)
+    if ((MPVLib.getPropertyDouble("volume") ?: 0.0) > limit) MPVLib.setPropertyDouble("volume", limit)
+  }
+
+  private fun loadedItemIsAudioOnlyLocked(item: PlaybackItem?): Boolean {
+    // Once loaded, actual tracks take precedence over extensions/MIME hints. A video played
+    // with vid=no still has its video track; a music file's artwork is not a video track.
+    val tracks = 0 until (MPVLib.getPropertyInt("track-list/count") ?: 0)
+    if (tracks.any {
+        MPVLib.getPropertyString("track-list/$it/type") == "video" &&
+          MPVLib.getPropertyBoolean("track-list/$it/albumart") != true &&
+          MPVLib.getPropertyBoolean("track-list/$it/image") != true
+      }
+    ) return false
+    if (tracks.any { MPVLib.getPropertyString("track-list/$it/type") == "audio" }) return true
+    return item?.declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO
+  }
+
+  private fun enforceAudioVolumeLimit(): Boolean =
+    withCore(false) {
+      if (!audioVolumeLimit.isAudio) return@withCore false
+      applyAudioVolumeLimitLocked(true)
+      true
+    }
+
   private fun load(
     playableUri: String,
     item: PlaybackItem? = null,
@@ -2299,6 +2391,13 @@ object PlaybackSession : MPVLib.EventObserver {
       // followed by saved-position and audio-track restoration; without this guard tiny fragments
       // from the pre-restore timeline can reach AudioTrack and sound like a glitch/warble.
       if (!continuesCrossfade) beginPlaybackTransitionAudioGuardLocked(canRestore = true)
+      // Known audio is clamped before loadfile, while unresolved streams are checked before
+      // unmuting FILE_LOADED. Do not infer audio from vid=no (which also occurs for PiP/surfaces).
+      when (resolvedItem.declaredMediaKind()) {
+        DeclaredPlaybackMediaKind.AUDIO -> applyAudioVolumeLimitLocked(true)
+        DeclaredPlaybackMediaKind.VIDEO -> applyAudioVolumeLimitLocked(false)
+        DeclaredPlaybackMediaKind.UNKNOWN -> Unit
+      }
 
       val generation = _state.value.generation + 1L
       startWhenLoadedGeneration = generation.takeIf { startWhenLoaded }
@@ -2841,6 +2940,7 @@ object PlaybackSession : MPVLib.EventObserver {
         return@withCore
       }
       if (property in PAUSED_SURFACE_POSITION_PROPERTIES) pausedSurfacePosition = null
+      if (property in PLAYBACK_POSITION_PROPERTIES) completedPlaybackGeneration = null
       if (property == "vid") {
         suspendedVideoTrack = null
         deferredVideoSelectionGeneration = null
@@ -2849,7 +2949,7 @@ object PlaybackSession : MPVLib.EventObserver {
           return@withCore
         }
       }
-      MPVLib.setPropertyInt(property, value)
+      MPVLib.setPropertyInt(property, if (property == "volume" && audioVolumeLimit.isAudio) value.coerceAtMost(100) else value)
     }
   }
 
@@ -2926,11 +3026,13 @@ object PlaybackSession : MPVLib.EventObserver {
         return@withCore
       }
       if (property in PAUSED_SURFACE_POSITION_PROPERTIES) pausedSurfacePosition = null
+      if (property in PLAYBACK_POSITION_PROPERTIES) completedPlaybackGeneration = null
       when (property) {
         "time-pos" -> {
           rememberEofSeekLocked(value, listOf("absolute"))
           MPVLib.setPropertyDouble(property, value)
         }
+        "volume" -> MPVLib.setPropertyDouble(property, if (audioVolumeLimit.isAudio) value.coerceAtMost(100.0) else value)
         else -> MPVLib.setPropertyDouble(property, value)
       }
       // Seed the cache now so a repeated write before mpv's property-change
@@ -3036,9 +3138,39 @@ object PlaybackSession : MPVLib.EventObserver {
       item to (position * 1000).toLong()
     }
 
+  /** Position for UI and MediaSession updates. Native reads can wait on the mpv dispatch lock. */
+  internal fun cachedLoadedPositionSeconds(mediaIdentifier: String): Double? {
+    val snapshot = _state.value
+    if (snapshot.currentItem?.stableId != mediaIdentifier ||
+      snapshot.activeGeneration != snapshot.generation ||
+      (snapshot.phase != PlaybackPhase.READY && snapshot.phase != PlaybackPhase.BACKGROUND)
+    ) {
+      return null
+    }
+    val position = cachedTimelinePositionSeconds?.takeIf { it.isFinite() && it >= 0.0 }
+    val current = _state.value
+    return position.takeIf {
+      snapshot.generation == current.generation &&
+        snapshot.activeGeneration == current.activeGeneration &&
+        snapshot.phase == current.phase
+    }
+  }
+
+  internal fun markPlaybackCompleted(generation: Long) = withCore(Unit) {
+    val current = _state.value
+    if (current.generation == generation &&
+      loadedGeneration == generation &&
+      loadedPlaybackItem != null &&
+      loadedPlaybackItem?.audiobook == null &&
+      current.phase in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND)
+    ) {
+      completedPlaybackGeneration = generation
+    }
+  }
+
   internal fun <T> readLoadedPlaybackState(
     mediaIdentifier: String,
-    capture: (positionSeconds: Double, durationSeconds: Double, item: PlaybackItem) -> T,
+    capture: (positionSeconds: Double, durationSeconds: Double, item: PlaybackItem, reachedEnd: Boolean) -> T,
   ): T? =
     withReadyCore(null) {
       val current = _state.value
@@ -3053,7 +3185,14 @@ object PlaybackSession : MPVLib.EventObserver {
         MPVLib.getPropertyDouble("time-pos")?.takeIf { it.isFinite() && it >= 0.0 }
           ?: return@withReadyCore null
       val duration = MPVLib.getPropertyDouble("duration")?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-      capture(position, duration, item)
+      val reachedEnd =
+        item.audiobook == null &&
+          (completedPlaybackGeneration == current.generation ||
+            (pendingEofSeekGeneration != current.generation &&
+              MPVLib.getPropertyBoolean("eof-reached") == true &&
+              MPVLib.getPropertyBoolean("seeking") != true &&
+              isAtFileEnd(duration, position)))
+      capture(position, duration, item, reachedEnd)
     }
 
   internal fun applyAudiobookSpeed(
@@ -3254,6 +3393,13 @@ object PlaybackSession : MPVLib.EventObserver {
 
   private fun prepareSeekCommandLocked(command: Array<out String>): Array<out String> {
     val action = command.firstOrNull()
+    if (completedPlaybackGeneration != null && action != null &&
+      (action in PAUSED_SURFACE_POSITION_COMMANDS ||
+        (action in PAUSED_SURFACE_PROPERTY_COMMANDS &&
+          command.getOrNull(1)?.let { it in PLAYBACK_POSITION_PROPERTIES } == true))
+    ) {
+      completedPlaybackGeneration = null
+    }
     if (pausedSurfacePosition != null && action != null &&
       (action in PAUSED_SURFACE_POSITION_COMMANDS ||
         (action in PAUSED_SURFACE_PROPERTY_COMMANDS &&
@@ -3570,12 +3716,21 @@ object PlaybackSession : MPVLib.EventObserver {
   ) {
     if (MpvConfigOverridePolicy.isOwnedByMpvConf(property)) return
     withCore(Unit) {
+      if (property == "volume-max" && audioVolumeLimit.isAudio) {
+        value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+          val limit = audioVolumeLimit.updateRequestedMax(it)
+          MPVLib.setPropertyDouble("volume-max", limit)
+          if ((MPVLib.getPropertyDouble("volume") ?: 0.0) > limit) MPVLib.setPropertyDouble("volume", limit)
+        }
+        return@withCore
+      }
       if (property in AUDIO_SUBTITLE_TRACK_PROPERTIES && MPVLib.getPropertyString(property) == value) {
         return@withCore
       }
       if (deferDetachedDecoderOptionLocked(property, value)) return@withCore
       if (property == "pause" && (value == "no" || value == "false")) restorePausedSurfacePositionLocked()
       if (property in PAUSED_SURFACE_POSITION_PROPERTIES) pausedSurfacePosition = null
+      if (property in PLAYBACK_POSITION_PROPERTIES) completedPlaybackGeneration = null
       if (property == "vid") {
         // Explicit selections supersede a lifecycle suspension. In particular, a user choosing
         // no video must not have the previously suspended track silently restored on return.
@@ -3691,6 +3846,7 @@ object PlaybackSession : MPVLib.EventObserver {
   override fun eventProperty(property: String) {
     propBoolean.emit(property, null)
     propString.emit(property, null)
+    if (property == "time-pos") cachedTimelinePositionSeconds = null
     propDouble.emit(property, null)
     propFloat.emit(property, null)
     propLong.emit(property, null)
@@ -3712,6 +3868,7 @@ object PlaybackSession : MPVLib.EventObserver {
       propInt.emit(property, null)
       return
     }
+    if ((property == "volume-max" || property == "volume") && value > 100 && enforceAudioVolumeLimit()) return
     propLong.emit(property, value)
     propInt.emit(property, value.toInt())
     observerSnapshot().forEach { observer -> val _ = runCatching { observer.eventProperty(property, value) } }
@@ -3759,6 +3916,8 @@ object PlaybackSession : MPVLib.EventObserver {
       propFloat.emit(property, null)
       return
     }
+    if (property == "volume" && value > 100 && enforceAudioVolumeLimit()) return
+    if (property == "time-pos") cachedTimelinePositionSeconds = value
     propDouble.emit(property, value)
     propFloat.emit(property, value.toFloat())
     observerSnapshot().forEach { observer -> val _ = runCatching { observer.eventProperty(property, value) } }
@@ -3818,6 +3977,7 @@ object PlaybackSession : MPVLib.EventObserver {
             loadedGeneration = current.generation
             pendingEofSeekGeneration = null
             loadedPlaybackItem = current.currentItem
+            applyAudioVolumeLimitLocked(loadedItemIsAudioOnlyLocked(current.currentItem))
             loadedAudiobookEnded = false
             loadedAudiobookDurationMs = ((MPVLib.getPropertyDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0)
             current.currentItem?.let { AudiobookPlayback.onFileLoaded(it, current.generation) }
@@ -3886,6 +4046,15 @@ object PlaybackSession : MPVLib.EventObserver {
           }
           MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
             val current = _state.value
+            if (completedPlaybackGeneration == current.generation &&
+              MPVLib.getPropertyBoolean("eof-reached") != true
+            ) {
+              val duration = MPVLib.getPropertyDouble("duration")
+              val position = MPVLib.getPropertyDouble("time-pos")
+              if (duration != null && position != null && !isAtFileEnd(duration, position)) {
+                completedPlaybackGeneration = null
+              }
+            }
             if (current.playbackStartedAtMs == null &&
               current.activeGeneration == current.generation &&
               loadedGeneration == current.generation &&
@@ -4089,6 +4258,7 @@ object PlaybackSession : MPVLib.EventObserver {
     property in TIMELINE_PROPERTIES && _state.value.phase == PlaybackPhase.LOADING
 
   private fun clearTimelinePropertiesLocked() {
+    cachedTimelinePositionSeconds = null
     TIMELINE_PROPERTIES.forEach { property ->
       propInt.emit(property, null)
       propLong.emit(property, null)
@@ -4100,6 +4270,7 @@ object PlaybackSession : MPVLib.EventObserver {
   private fun publishTimelinePropertiesLocked() {
     TIMELINE_PROPERTIES.forEach { property ->
       val value = MPVLib.getPropertyDouble(property)
+      if (property == "time-pos") cachedTimelinePositionSeconds = value
       propInt.emit(property, value?.toInt())
       propLong.emit(property, value?.toLong())
       propDouble.emit(property, value)
@@ -4842,12 +5013,23 @@ object PlaybackSession : MPVLib.EventObserver {
       if (!stalled.isDone) return null
       stalledMainThreadRead.compareAndSet(stalled, null)
     }
+    if (SystemClock.elapsedRealtime() < mainThreadReadStalledUntilMs.get()) return null
     val future = mainThreadReadExecutor.submit(Callable { withReadyCore(null, read) })
     return try {
       future.get(MAIN_THREAD_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     } catch (_: TimeoutException) {
       stalledMainThreadRead.set(future)
+      mainThreadReadStalledUntilMs.set(
+        SystemClock.elapsedRealtime() + MAIN_THREAD_READ_STALL_COOLDOWN_MS,
+      )
       Log.w(TAG, "mpv did not answer '$property' within ${MAIN_THREAD_READ_TIMEOUT_MS}ms; skipping main-thread read")
+      null
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      stalledMainThreadRead.set(future)
+      mainThreadReadStalledUntilMs.set(
+        SystemClock.elapsedRealtime() + MAIN_THREAD_READ_STALL_COOLDOWN_MS,
+      )
       null
     } catch (e: ExecutionException) {
       throw e.cause ?: e

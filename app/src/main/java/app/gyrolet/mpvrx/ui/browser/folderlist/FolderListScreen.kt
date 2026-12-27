@@ -570,6 +570,11 @@ object FolderListScreen : Screen {
         onOperationComplete = { viewModel.refresh() },
       )
     val isSearchSelectionMode = !embedded && effectiveIsSearching && searchVideoSelectionManager.isInSelectionMode
+    // Invalidate confirmation if the query or the selected files change behind the dialog.
+    val searchSelection = if (isSearchSelectionMode) searchVideoSelectionManager.getSelectedItems() else emptyList()
+    var confirmSearchDelete by remember(effectiveSearchQuery, searchSelection.map { it.uri to it.path }) {
+      mutableStateOf(false)
+    }
     LaunchedEffect(effectiveSearchQuery) {
       searchVideoSelectionManager.clear()
     }
@@ -1283,7 +1288,7 @@ object FolderListScreen : Screen {
             },
             onRenameClick = { renameDialogOpen = true },
             onDeleteClick = {
-              if (isSearchSelectionMode) searchVideoSelectionManager.deleteSelected()
+              if (isSearchSelectionMode) confirmSearchDelete = true
               else pendingDeleteFolders = selectionManager.getSelectedItems()
             },
             onAddToPlaylistClick = { },
@@ -1563,6 +1568,24 @@ object FolderListScreen : Screen {
       onSortOrderChange = { browserPreferences.folderSortOrder.set(it) },
       isDualPane = isDualPaneActive && selectedFolderBucketId != null,
     )
+
+    if (confirmSearchDelete && searchSelection.isNotEmpty()) {
+      DeleteConfirmationDialog(
+        isOpen = true,
+        onDismiss = { confirmSearchDelete = false },
+        onConfirm = {
+          confirmSearchDelete = false
+          if (searchVideoSelectionManager.getSelectedItems() == searchSelection) {
+            searchVideoSelectionManager.deleteSelected()
+          }
+        },
+        itemType = "video",
+        itemCount = searchSelection.size,
+        itemNames = searchSelection.map { it.displayName },
+        itemPaths = searchSelection.map { it.uri.toString() },
+        totalSizeBytes = searchSelection.sumOf { it.size.coerceAtLeast(0L) }.takeIf { it > 0L },
+      )
+    }
 
     if (!BuildConfig.SCOPED_STORAGE_ONLY && pendingDeleteFolders.isNotEmpty()) {
       DeleteConfirmationDialog(
