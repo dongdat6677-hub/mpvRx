@@ -543,6 +543,7 @@ class PlayerViewModel(
       "次回",
     )
 
+  private val providerChapters = MutableStateFlow<List<dev.vivvvek.seeker.Segment>>(emptyList())
   private val _skipSegments = MutableStateFlow<List<SkipSegment>>(emptyList())
   val skipSegments: StateFlow<List<SkipSegment>> = _skipSegments.asStateFlow()
 
@@ -1217,7 +1218,8 @@ class PlayerViewModel(
       playbackBookmarks,
       AudiobookPlayback.book,
       PlaybackSession.state,
-    ) { sourceChapters, bookmarks, book, state ->
+      providerChapters,
+    ) { sourceChapters, bookmarks, book, state, generated ->
       val item = state.currentItem
       val mediaId = bookmarkMediaId(item)
       val currentBook = book?.takeIf { it.book.id == item?.audiobook?.bookId }
@@ -1236,7 +1238,7 @@ class PlayerViewModel(
       val customStarts = customChapters.mapTo(hashSetOf()) { (it.start * 1000).toLong() }
       (
         customChapters +
-          sourceChapters
+          (sourceChapters + (if (item?.audiobook == null) generated else emptyList()))
             .distinctBy {
               (it.start * 1000).toLong()
             }.filter { (it.start * 1000).toLong() !in customStarts }
@@ -3734,6 +3736,7 @@ class PlayerViewModel(
     chapterDerivedSegments = emptyList()
     introDbSegments = emptyList()
     skipSegmentsSnapshot = emptyList()
+    providerChapters.value = emptyList()
     _skipSegments.value = emptyList()
     _currentSkippableSegment.value = null
     _showSkipChipAuto.value = false
@@ -5357,6 +5360,7 @@ class PlayerViewModel(
       skippedSegments.clear()
       chapterDerivedSegments = emptyList()
       introDbSegments = emptyList()
+      providerChapters.value = emptyList()
       _skipSegments.value = emptyList()
       skipSegmentsSnapshot = emptyList()
       _currentSkippableSegment.value = null
@@ -5438,6 +5442,7 @@ class PlayerViewModel(
 
   private fun mergeSkipSegments() {
     val providerSegments = resolveIntroDbSegments()
+    providerChapters.value = buildProviderChapters(providerSegments, currentDurationSeconds())
     val endingTypes = setOf(SkipSegmentType.OUTRO, SkipSegmentType.CREDITS)
     val chapterFallbacks =
       chapterDerivedSegments.filter { chapter ->
@@ -6832,19 +6837,26 @@ class PlayerViewModel(
 
   fun changeBrightnessTo(brightness: Float) {
     val currentHost = host ?: return
-    val isAudio = currentHost.isCurrentMediaKnownAudio() || isAudioOnly.value
-    val minBrightness = if (isAudio) 0f else -0.75f
-    val coercedBrightness = brightness.coerceIn(minBrightness, 1f)
+    // A music presentation may share the browser's window; never adjust it or system brightness.
+    if (currentHost.isCurrentMediaKnownAudio() || isAudioOnly.value || audioLayoutShown() == true) return
+    val coercedBrightness = brightness.coerceIn(-0.75f, 1f)
+    PlaybackSession.videoBrightness.adjusted(coercedBrightness)
+    applyVideoBrightnessOverride(coercedBrightness)
+
+    // The persistent setting is separate from the temporary in-session adjustment.
+    if (playerPreferences.rememberBrightness.get()) {
+      playerPreferences.defaultBrightness.set(coercedBrightness)
+    }
+  }
+
+  internal fun applyVideoBrightnessOverride(brightness: Float) {
+    val currentHost = host ?: return
+    val coercedBrightness = brightness.coerceIn(-0.75f, 1f)
     currentHost.hostWindow.attributes =
       currentHost.hostWindow.attributes.apply {
         screenBrightness = coercedBrightness.coerceIn(0f, 1f)
       }
     currentBrightness.value = coercedBrightness
-
-    // Save brightness to preferences if enabled
-    if (playerPreferences.rememberBrightness.get()) {
-      playerPreferences.defaultBrightness.set(coercedBrightness)
-    }
   }
 
   fun displayBrightnessSlider() {
@@ -6853,8 +6865,8 @@ class PlayerViewModel(
   }
 
   /**
-   * Resets the window brightness to follow the system. Used when "remember brightness"
-   * is disabled so playback adheres to the device's current brightness (including
+   * Resets the window brightness to follow the system. Used when no override applies
+   * so playback adheres to the device's current brightness (including
    * auto-brightness) instead of being forced to the manual SCREEN_BRIGHTNESS value,
    * which is wrong/dimmer when auto-brightness is active.
    */
@@ -6896,17 +6908,16 @@ class PlayerViewModel(
       changeMPVVolumeTo(100)
     }
 
-    if (absoluteMaxVolume > 100 && currentSystemVolume == maxVolume) {
-      if (mpvVolume == 100 && change < 0) {
-        changeVolumeTo(currentSystemVolume + change, showUi)
-      }
-      val finalMPVVolume = (mpvVolume + change).coerceAtLeast(100)
-      if (finalMPVVolume in 100..absoluteMaxVolume) {
-        return changeMPVVolumeTo(finalMPVVolume)
+    val fastButtons = audioPreferences.fastVolumeButtons.get()
+    if (currentSystemVolume == maxVolume) {
+      VolumeRockerPolicy.boostTarget(mpvVolume, change, absoluteMaxVolume, fastButtons)?.let {
+        return changeMPVVolumeTo(it)
       }
     }
-
-    changeVolumeTo(currentSystemVolume + change, showUi)
+    changeVolumeTo(
+      currentSystemVolume + change * VolumeRockerPolicy.systemStep(maxVolume, fastButtons),
+      showUi,
+    )
   }
 
   fun changeVolumePercentTo(
@@ -7166,6 +7177,15 @@ class PlayerViewModel(
 
   // ==================== Video Aspect ====================
 
+  fun setDynamicCrop(enabled: Boolean) {
+    if (enabled) {
+      if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.DYNAMIC_CROP)) return
+      if (_advancedZoomEnabled.value) setAdvancedZoomEnabled(false)
+      changeVideoAspect(VideoAspect.Fit, showUpdate = false)
+    }
+    playerPreferences.dynamicCrop.set(enabled)
+  }
+
   fun changeVideoAspect(
     aspect: VideoAspect,
     showUpdate: Boolean = true,
@@ -7217,6 +7237,7 @@ class PlayerViewModel(
     }
 
     // A selected preset replaces manual zoom and pan; internal reapplication preserves them.
+    if (resetZoom && playerPreferences.dynamicCrop.get()) playerPreferences.dynamicCrop.set(false)
     if (resetZoom) resetVideoZoom()
 
     // Update the state
@@ -7241,6 +7262,7 @@ class PlayerViewModel(
     PlaybackSession.setPropertyDouble("panscan", 0.0)
     PlaybackSession.setPropertyDouble("video-aspect-override", ratio)
     if (resetZoom) resetVideoZoom()
+    if (resetZoom && playerPreferences.dynamicCrop.get()) playerPreferences.dynamicCrop.set(false)
     playerPreferences.lastCustomAspectRatio.set(ratio.toFloat())
     _currentAspectRatio.value = ratio
     onAmbientGeometryChanged()
@@ -7250,6 +7272,7 @@ class PlayerViewModel(
   }
 
   fun setAdvancedZoomEnabled(enabled: Boolean) {
+    if (enabled) playerPreferences.dynamicCrop.set(false)
     _advancedZoomEnabled.value = enabled
     playerPreferences.advancedZoomEnabled.set(enabled)
     if (enabled) {

@@ -1035,6 +1035,17 @@ class PlayerActivity :
     }
 
     lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.STARTED) {
+        combine(
+          subtitlesPreferences.matchSubtitleSizeInPortrait.changes(),
+          subtitlesPreferences.subtitlesInsideVideo.changes(),
+        ) { _, _ -> Unit }.collect {
+          if (mpvInitialized && ownsPlaybackSession()) applyPortraitSubtitleLayout()
+        }
+      }
+    }
+
+    lifecycleScope.launch {
       audioPreferences.audioOrientation.changes().drop(1).collect {
         if (isAudioLayoutShown() ||
           (
@@ -1724,7 +1735,85 @@ class PlayerActivity :
     return lastZoomAspect
   }
 
+  private var dynamicCropScale = 1f
+  private var lastAppliedCrop = 1f
+
+// Dynamic crop by Nikitendo, Mpv-infinity PR #238 (ea76c343), adapted for mpvRx with permission.
+// https://github.com/ZHINFINITY/Mpv-infinity/pull/238
+  private fun observeMpvFraming() {
+    lifecycleScope.launch {
+      var waitingForRedraw = false
+      val crop = SurfaceCropController(
+        paused = { PlaybackSession.state.value.paused },
+        eligible = {
+          !waitingForRedraw && viewModel.videoZoom.value == 0f &&
+            playerPreferences.dynamicCrop.get() && binding.player.width > binding.player.height &&
+              !isInPictureInPictureMode && !MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.DYNAMIC_CROP)
+        },
+      ) {
+        dynamicCropScale = it
+        applyVideoTransform()
+      }
+      try {
+        repeatOnLifecycle(Lifecycle.State.STARTED) {
+          combine(
+            playerPreferences.dynamicCrop.changes(),
+            PlaybackSession.state,
+            PlaybackSession.propDouble["video-params/aspect"],
+            PlaybackSession.propInt["video-params/rotate"],
+            viewModel.isAudioOnly,
+          ) { enabled, session, aspect, rotate, audio ->
+            if (enabled && !audio && session.surfaceAttached && session.readyForCrop &&
+              aspect != null && aspect.isFinite() && aspect > 0.0 && (rotate ?: 0).mod(180) == 0
+            ) session.generation to aspect else null
+          }.distinctUntilChanged().collectLatest { target ->
+            if (target == null) return@collectLatest
+            waitingForRedraw = viewModel.videoZoom.value != 0f
+            crop.attachMpv(binding.player, target.second)
+            try {
+              kotlinx.coroutines.coroutineScope {
+                val clock = CropPlaybackClock()
+                val speed = PlaybackSession.propDouble["speed"]
+                val paused = PlaybackSession.propBoolean["pause"]
+                launch {
+                  paused.collect { clock.onPauseChanged(it == true, android.os.SystemClock.uptimeMillis()) }
+                }
+                launch {
+                  viewModel.videoZoom.map { it == 0f }.distinctUntilChanged().collectLatest zoom@{ unzoomed ->
+                    if (unzoomed && !waitingForRedraw) return@zoom
+                    // Invalidate pending copies across a pinch without clearing the last good crop.
+                    waitingForRedraw = true
+                    crop.onSeek()
+                    if (unzoomed) {
+                      // mpv's property setter has no presentation fence. A paused VO can
+                      // still expose the previous buffer, so recheck after the first read.
+                      delay(if (paused.value == true) 96L else 32L)
+                      waitingForRedraw = false
+                      crop.sample()
+                    }
+                  }
+                }
+                PlaybackSession.propDouble["time-pos"].collect { seconds ->
+                  if (seconds == null || !seconds.isFinite()) return@collect
+                  val now = android.os.SystemClock.uptimeMillis()
+                  clock.onPauseChanged(paused.value == true, now)
+                  if (clock.advanced(seconds, now, speed.value)) crop.onSeek()
+                  crop.sample()
+                }
+              }
+            } finally {
+              crop.detach()
+            }
+          }
+        }
+      } finally {
+        crop.release()
+      }
+    }
+  }
+
   private fun setupVideoTransformObserver() {
+    observeMpvFraming()
     binding.player.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyVideoTransform() }
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -1745,11 +1834,13 @@ class PlayerActivity :
     // A SurfaceView transform zooms video, libass subtitles and mpv's OSD as one composited image;
     // mpv's video-zoom moves only the video plane and leaves overlays where they are.
     val followVideo = playerPreferences.overlaysFollowVideoZoom.get()
-    val viewScale = if (followVideo) videoZoomMultiplier(zoom) else 1f
+    val cropScale = if (binding.player.width > binding.player.height && !isInPictureInPictureMode) dynamicCropScale else 1f
+    val viewScale = cropScale * (if (followVideo) videoZoomMultiplier(zoom) else 1f)
     // FongMi's OSD layer carries the subtitles and OSD outside the video view, so it zooms with it.
     for (view in arrayOf<View>(binding.player, binding.osdLayer)) {
-      view.scaleX = viewScale
-      view.scaleY = viewScale
+      val scale = if (view === binding.player) viewScale else if (followVideo) videoZoomMultiplier(zoom) else 1f
+      view.scaleX = scale
+      view.scaleY = scale
       view.translationX = if (followVideo) panX else 0f
       view.translationY = if (followVideo) panY else 0f
     }
@@ -1759,10 +1850,11 @@ class PlayerActivity :
       zoom == lastVideoTransformZoom &&
       panX == lastVideoTransformPanX &&
       panY == lastVideoTransformPanY &&
-      followVideo == lastVideoTransformFollowVideo
+      followVideo == lastVideoTransformFollowVideo && cropScale == lastAppliedCrop
     ) {
       return
     }
+    lastAppliedCrop = cropScale
     lastVideoTransformGeneration = generation
     lastVideoTransformZoom = zoom
     lastVideoTransformPanX = panX
@@ -1773,7 +1865,7 @@ class PlayerActivity :
         0f to 0f
       } else {
         val aspect = videoZoomPanAspect()
-        videoPanFractions(player.width.toFloat(), player.height.toFloat(), aspect, zoom, panX, panY)
+        videoPanFractions(player.width * cropScale, player.height * cropScale, aspect, zoom, panX, panY)
       }
     PlaybackSession.setPropertyFloat("video-zoom", if (followVideo) 0f else zoom)
     PlaybackSession.setPropertyFloat("video-pan-x", mpvPanX)
@@ -2827,6 +2919,8 @@ class PlayerActivity :
     pendingPipExitResolution = false
     handledPipDismissal = false
     wasInPipMode = false
+    applyPlaybackBrightnessPolicy()
+    applyPortraitSubtitleLayout()
 
     binding.controls.animate().cancel()
     runCatching {
@@ -2917,6 +3011,7 @@ class PlayerActivity :
       registerScreenStateReceiver()
 
       applyPlaybackBrightnessPolicy()
+      applyPortraitSubtitleLayout()
 
       if (!isInPictureInPictureMode) {
         if (!pendingPipExitResolution) wasInPipMode = false
@@ -3094,6 +3189,16 @@ class PlayerActivity :
     }
   }
 
+  private fun usesTransientFullscreenSystemBars(): Boolean =
+    !isTelevision &&
+      resources.configuration.smallestScreenWidthDp >= 600 &&
+      (
+        Build.MANUFACTURER.equals("HONOR", ignoreCase = true) ||
+          Build.BRAND.equals("HONOR", ignoreCase = true) ||
+          Build.MANUFACTURER.equals("HUAWEI", ignoreCase = true) ||
+          Build.BRAND.equals("HUAWEI", ignoreCase = true)
+      )
+
   private fun applySystemBarsForPlayback() {
     cancelSystemBarsAutoHide()
     if (isInPictureInPictureMode) return
@@ -3113,10 +3218,15 @@ class PlayerActivity :
       } else {
         windowInsetsController.apply {
           // BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE makes the first edge swipe only reveal the
-          // bars, eating the Back gesture with it (#873: two back swipes to leave the player).
-          // BEHAVIOR_DEFAULT lets system gestures through regardless of bar visibility, and
-          // handleSystemBarsVisibility still re-hides revealed bars after a short delay.
-          systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+          // bars on some devices, eating the Back gesture (#873). Keep BEHAVIOR_DEFAULT by
+          // default, except during fullscreen video on Honor/Huawei tablets where SystemUI
+          // requires transient immersive behavior to fade out the top multi-window indicator.
+          systemBarsBehavior =
+            if (!isAudio && !controlsVisible && usesTransientFullscreenSystemBars()) {
+              WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+              WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            }
 
           if (showStatus) {
             show(WindowInsetsCompat.Type.statusBars())
@@ -3218,6 +3328,9 @@ class PlayerActivity :
         phase = phase,
         attachCurrentMedia = hasAttachableNotificationSession() || hasValidSavedPlaybackSession(),
       )
+    if (preparation != PlaybackLaunchPreparation.ATTACH_CURRENT_MEDIA) {
+      PlaybackSession.videoBrightness.reset()
+    }
     reusingPlaybackSessionOnLaunch =
       preparation in
       setOf(
@@ -5130,6 +5243,7 @@ class PlayerActivity :
     applySystemBarsForPlayback()
     updateOrientationForWindow()
     viewModel.onOrientationChanged()
+    applyPortraitSubtitleLayout()
     if (isReady) {
       handleConfigurationChange()
     }
@@ -5147,6 +5261,17 @@ class PlayerActivity :
   /**
    * Handles configuration changes by updating video aspect ratio.
    */
+  private fun applyPortraitSubtitleLayout() {
+    if (!mpvInitialized || !ownsPlaybackSession()) return
+    val request = SubtitleFitLayout.request(
+      portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT,
+      inPip = isInPictureInPictureMode,
+      matchSize = subtitlesPreferences.matchSubtitleSizeInPortrait.get(),
+      insideVideo = subtitlesPreferences.subtitlesInsideVideo.get(),
+    )
+    PlaybackSession.applySubtitleFitLayout(request.matchSizeWithVideo, request.insideVideo)
+  }
+
   private fun handleConfigurationChange() {
     if (!isInPictureInPictureMode) {
       // Configuration changes don't affect aspect ratio
@@ -5229,7 +5354,7 @@ class PlayerActivity :
    *
    * @param isEof true if end of file reached
    */
-  private fun handleEndOfFile(isEof: Boolean) {
+  private fun handleEndOfFile(isEof: Boolean, settledGeneration: Long? = null) {
     if (!isEof) {
       eofAdvanceJob?.cancel()
       eofAdvanceJob = null
@@ -5250,7 +5375,9 @@ class PlayerActivity :
     // fire again, so also read the session value mpv's event thread has already published.
     val durationSecs = viewModel.duration ?: 0
     val positionSecs = maxOf(viewModel.pos ?: 0, PlaybackSession.propInt["time-pos"].value ?: 0)
-    if (!PlaybackSession.isAtFileEnd(durationSecs.toDouble(), positionSecs.toDouble())) {
+    if (!PlaybackSession.isAtFileEnd(durationSecs.toDouble(), positionSecs.toDouble()) &&
+      (settledGeneration == null || !PlaybackSession.hasSettledTrackEnd(settledGeneration))
+    ) {
       // The eof-reached edge fires exactly once, but a scrub released at the end (swipe or
       // seekbar) fires it while the seek is still settling, before time-pos catches up; the
       // validation above then rejects a real end-of-file and nothing re-fires when the seek
@@ -5347,6 +5474,8 @@ class PlayerActivity :
             handleEndOfFile(true)
             return@launch
           }
+          if (it >= 1) handleEndOfFile(true, settledGeneration = generation)
+          if (eofHandledGeneration == generation) return@launch
         }
       }
   }
@@ -5617,6 +5746,7 @@ class PlayerActivity :
   /** Restore settings and metadata for the file confirmed by this generation's FILE_LOADED. */
   private fun handleFileLoaded(loadGeneration: Long) {
     val loadedPlaybackItem = syncLoadedPlaybackItem(loadGeneration) ?: return
+    applyPortraitSubtitleLayout()
     subtitleAutoloadJob?.cancel()
     val positionRestoreOverride = PlaybackSession.positionRestoreOverride(loadGeneration)
     val initialPositionApplied = PlaybackSession.wasInitialPositionApplied(loadGeneration)
@@ -6727,7 +6857,7 @@ class PlayerActivity :
           PlaybackSession.markForeground()
           isReady = PlaybackSession.state.value.phase == PlaybackPhase.READY
           if (isReady && viewModel.isOpeningMedia.value) viewModel.onVideoLoadCompleted()
-          applyPlaybackBrightnessPolicy(isAudio = isCurrentMediaKnownAudio())
+          applyPlaybackBrightnessPolicy()
           applyLiveSessionOrientation(isAudioHint = isCurrentMediaKnownAudio())
           setOrientation()
           // Back on screen: the player's binding serves the session; the return to the screen
@@ -6771,8 +6901,9 @@ class PlayerActivity :
     setIntent(intent)
     // A new media launch drops the rotation picked for the previous video.
     PlayerOrientationPolicy.manualOrientation = null
+    PlaybackSession.videoBrightness.reset()
     applyInitialVideoOrientation(intent)
-    applyPlaybackBrightnessPolicy(isAudio = isCurrentMediaKnownAudio())
+    applyPlaybackBrightnessPolicy(isAudio = isKnownAudioLaunch(intent))
     if (!beginMediaRequest()) return
     cancelPlaybackLoadRecovery()
     pendingSavedPlaylistSelection = null
@@ -7635,6 +7766,8 @@ class PlayerActivity :
     viewModel.setAmbientPipActive(isInPictureInPictureMode)
     pipHelper.onPictureInPictureModeChanged(isInPictureInPictureMode)
     if (isInPictureInPictureMode) {
+      viewModel.resetBrightnessToSystem()
+      applyPortraitSubtitleLayout()
       pendingPipExitResolution = false
       wasInPipMode = true
       handledPipDismissal = false
@@ -7999,18 +8132,16 @@ class PlayerActivity :
       runCatching { contentResolver.getType(uri) }.getOrNull()?.startsWith("audio/") == true
 
   private fun applyPlaybackBrightnessPolicy(isAudio: Boolean = isAudioLayoutShown()) {
-    if (isTelevision || isAudio || !playerPreferences.rememberBrightness.get()) {
-      // Audio playback must never hold a per-window video brightness override. Resetting to
-      // BRIGHTNESS_OVERRIDE_NONE also restores the system brightness slider immediately.
-      viewModel.resetBrightnessToSystem()
-      return
-    }
-
-    val brightness = playerPreferences.defaultBrightness.get()
-    if (brightness == BRIGHTNESS_NOT_SET) {
+    val brightness = PlaybackSession.videoBrightness.resolve(
+      videoVisible = !isTelevision && !isAudio && !isInPictureInPictureMode,
+      rememberBrightness = playerPreferences.rememberBrightness.get(),
+      savedBrightness = playerPreferences.defaultBrightness.get(),
+    )
+    if (brightness == null) {
+      // Audio and a fresh session without a saved override follow system/auto brightness.
       viewModel.resetBrightnessToSystem()
     } else {
-      viewModel.changeBrightnessTo(brightness)
+      viewModel.applyVideoBrightnessOverride(brightness)
     }
   }
 
@@ -10338,11 +10469,6 @@ class PlayerActivity :
      * Intent action used to return playback result data to the calling activity.
      */
     private const val RESULT_INTENT = "app.gyrolet.mpvrx.ui.player.PlayerActivity.result"
-
-    /**
-     * Constant for "brightness not set".
-     */
-    private const val BRIGHTNESS_NOT_SET = -1f
 
     /**
      * Constant used when playback position is not set.

@@ -149,7 +149,6 @@ internal fun hdrScreenOutputSettings(
   mode: HdrScreenMode,
   displayPeakNits: Int = HDR_TOYS_MAX_REFERENCE_WHITE_NITS,
   boostSdrToHdr: Boolean = false,
-  nativePq: Boolean = false,
   algorithm: LinearToneMap = LinearToneMap.Clip,
 ): List<Pair<String, String>> {
   val settings =
@@ -284,7 +283,7 @@ internal fun applyHdrScreenOutputProperties(
     hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr, nativePq, preview.algorithm)
       .map { (property, value) ->
         property to when {
-          property == "target-peak" && preview.peakNits != null && (nativePq || mode != HdrScreenMode.OFF) ->
+          property == "target-peak" && preview.peakNits != null ->
             preview.peakNits.coerceIn(100, 1000).toString()
           else -> value
         }
