@@ -2,8 +2,11 @@
 package app.gyrolet.mpvrx.presentation.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,17 +22,22 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
@@ -42,9 +50,13 @@ import app.gyrolet.mpvrx.ui.liquidglass.playerGlassSurface
 import app.gyrolet.mpvrx.ui.liquidglass.playerGlassSurfaceEnabled
 import app.gyrolet.mpvrx.ui.player.controls.components.panels.PlaybackPanelHeader
 import app.gyrolet.mpvrx.ui.player.controls.components.rememberTvInitialFocusRequester
+import app.gyrolet.mpvrx.ui.player.controls.components.sheets.playerSheetSelectionColor
+import app.gyrolet.mpvrx.ui.player.controls.components.sheets.trackInk
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusGroup
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
+import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.AppMotion
+import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 
 // Keep video overlays readable over bright frames, independent of the library theme.
 internal val LocalPlaybackSheets = staticCompositionLocalOf { false }
@@ -85,6 +97,30 @@ internal fun PlaybackOverlayTheme(glass: Boolean = playerGlassSurfaceEnabled(), 
   }
 }
 
+private val LocalSlideDistance = staticCompositionLocalOf<State<Float>?> { null }
+
+// Follow the same transition as the moving rail, including interrupted dismissals and swaps.
+@Composable
+internal fun AnimatedVisibilityScope.PlaybackSlide(
+  enabled: Boolean,
+  content: @Composable () -> Unit,
+) {
+  val distance =
+    if (enabled) {
+      transition.animateFloat(
+        transitionSpec = {
+          if (targetState == EnterExitState.PostExit) {
+            tween(AppMotion.Sheet.ExitMillis, easing = AppMotion.ExitEasing)
+          } else {
+            tween(AppMotion.Sheet.EnterMillis, easing = AppMotion.EnterEasing)
+          }
+        },
+        label = "playbackScrimOffset",
+      ) { if (it == EnterExitState.Visible) 0f else 0.25f }
+    } else null
+  CompositionLocalProvider(LocalSlideDistance provides distance, content = content)
+}
+
 /** A fixed video overlay. Only the lists scroll, so sliders never move the overlay. */
 @Composable
 internal fun PlaybackOverlay(
@@ -95,6 +131,7 @@ internal fun PlaybackOverlay(
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val focus = rememberTvInitialFocusRequester()
+  val slideDistance = LocalSlideDistance.current
   val glass = useFrostedGlass && playerGlassSurfaceEnabled()
   PlaybackOverlayTheme(glass) {
     Box(modifier.fillMaxSize()) {
@@ -104,10 +141,35 @@ internal fun PlaybackOverlay(
             val side = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)))
             val top = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.60f), Color.Transparent))
             val shade = Color.Black.copy(alpha = if (size.width > size.height) 0.34f else 0.60f)
+            val offset = (slideDistance?.value ?: 0f) * size.width
+            val feather = minOf(offset * 3f, size.width * 0.16f, 112.dp.toPx())
+            val mask =
+              if (feather > 0f) {
+                Brush.horizontalGradient(
+                  0f to Color.Transparent,
+                  0.25f to Color.Black.copy(alpha = 0.15f),
+                  0.5f to Color.Black.copy(alpha = 0.5f),
+                  0.75f to Color.Black.copy(alpha = 0.85f),
+                  1f to Color.Black,
+                  endX = feather,
+                )
+              } else null
+            val bounds = Rect(0f, 0f, size.width, size.height)
+            val paint = if (mask != null) Paint() else null
             onDrawBehind {
-              drawRect(side)
-              drawRect(shade)
-              drawRect(top)
+              if (mask != null && paint != null) {
+                // Isolate the mask so it only softens the scrim, never video or controls.
+                drawContext.canvas.withSaveLayer(bounds, paint) {
+                  drawRect(side)
+                  drawRect(shade)
+                  drawRect(top)
+                  drawRect(mask, blendMode = BlendMode.DstIn)
+                }
+              } else {
+                drawRect(side)
+                drawRect(shade)
+                drawRect(top)
+              }
             }
           }
           .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismissRequest),
@@ -157,7 +219,7 @@ internal fun TrackSheet(
   onDismissRequest: () -> Unit,
   modifier: Modifier,
   adjustmentsFirst: Boolean = false,
-  languages: LazyListScope.() -> Unit = {},
+  languages: LazyListScope.(ConnectedLayout) -> Unit = {},
   hasLanguages: Boolean = false,
   tracks: LazyListScope.() -> Unit,
   adjustments: LazyListScope.() -> Unit,
@@ -171,13 +233,13 @@ internal fun TrackSheet(
   ) {
     PlaybackPanelHeader(title, onDismissRequest)
     BoxWithConstraints(modifier.fillMaxWidth().weight(1f, fill = false)) {
-      val padding = PaddingValues(vertical = 8.dp)
+      val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
       if (maxWidth >= if (hasLanguages) 688.dp else 536.dp) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
           LazyColumn(Modifier.weight(1f), contentPadding = padding, content = adjustments)
           LazyColumn(Modifier.weight(1f), contentPadding = padding, content = tracks)
           if (hasLanguages) {
-            LazyColumn(Modifier.width(152.dp), contentPadding = padding, content = languages)
+            LazyColumn(Modifier.width(152.dp), contentPadding = padding) { languages(ConnectedLayout.Vertical) }
           }
         }
       } else {
@@ -185,7 +247,7 @@ internal fun TrackSheet(
           if (adjustmentsFirst) adjustments()
           if (hasLanguages) {
             item {
-              LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), content = languages)
+              LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing)) { languages(ConnectedLayout.Horizontal) }
             }
           }
           tracks()
@@ -239,10 +301,11 @@ internal fun PlaybackOptions(
 @Composable
 internal fun playbackChipColors() = with(MaterialTheme.colorScheme) {
   androidx.compose.material3.FilterChipDefaults.filterChipColors(
-    containerColor = onSurface.copy(alpha = 0.08f),
-    selectedContainerColor = primary,
-    selectedLabelColor = onPrimary,
-    selectedLeadingIconColor = onPrimary,
-    selectedTrailingIconColor = onPrimary,
+    containerColor = playerSheetSelectionColor(false),
+    labelColor = onSurface,
+    selectedContainerColor = playerSheetSelectionColor(true),
+    selectedLabelColor = trackInk(true),
+    selectedLeadingIconColor = trackInk(true),
+    selectedTrailingIconColor = trackInk(true),
   )
 }

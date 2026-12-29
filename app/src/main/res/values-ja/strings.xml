@@ -1134,6 +1134,9 @@
     <string name="media_info_artwork_download">ダウンロード</string>
     <string name="media_info_artwork_saved">アートワークを保存しました</string>
     <string name="media_info_artwork_save_failed">アートワークを保存できませんでした</string>
+  <string name="media_info_export">ファイルを抽出</string>
+  <string name="media_info_export_saved">%1$s を設定フォルダーに保存しました。</string>
+  <string name="media_info_export_failed">このトラックまたは添付ファイルを抽出できませんでした。</string>
   <string name="player_unknown_video">不明な動画</string>
   <string name="ui_home">ホーム</string>
   <string name="ui_recents">最近</string>
@@ -2515,7 +2518,7 @@
   <string name="hall_of_fame_featured_subtitle">このプロジェクトをより良くする素晴らしい仲間たち</string>
   <string name="hall_of_fame_view_all">すべて表示</string>
   <string name="hall_of_fame_contributor_badge">貢献者</string>
-  <string name="hall_of_fame_tester_badge">テスター</string>
+  <string name="hall_of_fame_reporter_badge">報告者</string>
   <string name="hall_of_fame_show_section">表示</string>
   <string name="hall_of_fame_hide_section">非表示</string>
   <string name="media_widget_name">mpvRx 再生</string>
@@ -2772,7 +2775,7 @@
     <string name="update_ci_rollback_warning">このビルドは古いアプリコードに戻します。インストールする前にリリースノートを確認し、設定をバックアップしてください。</string>
   <string name="update_download_and_install">ダウンロードしてインストール</string>
   <string name="update_background_downloading">アプリの更新をダウンロード中…</string>
-  <string name="update_installing">更新をインストール中…</string>
+  <string name="update_preparing">更新を準備中…</string>
   <string name="update_approval_required">インストールを完了するには Android での承認が必要です。「インストールを確認」をタップしてください。</string>
   <string name="update_confirm_install">インストールを確認</string>
   <string name="update_install_complete">更新をインストールしました。タップして mpvRx を開きます。</string>

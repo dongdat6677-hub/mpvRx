@@ -1174,6 +1174,9 @@
     <string name="media_info_artwork_download">تنزيل</string>
     <string name="media_info_artwork_saved">تم حفظ صورة الغلاف</string>
     <string name="media_info_artwork_save_failed">تعذر حفظ صورة الغلاف</string>
+  <string name="media_info_export">استخراج الملف</string>
+  <string name="media_info_export_saved">تم حفظ %1$s في مجلد الإعدادات.</string>
+  <string name="media_info_export_failed">تعذر استخراج هذا المسار أو المرفق.</string>
   <string name="player_unknown_video">فيديو غير معروف</string>
   <string name="ui_home">الرئيسية</string>
   <string name="ui_recents">الأخيرة</string>
@@ -2602,7 +2605,7 @@
   <string name="hall_of_fame_featured_subtitle">أشخاص رائعون يجعلون هذا المشروع أفضل</string>
   <string name="hall_of_fame_view_all">عرض الكل</string>
   <string name="hall_of_fame_contributor_badge">مساهم</string>
-  <string name="hall_of_fame_tester_badge">مختبِر</string>
+  <string name="hall_of_fame_reporter_badge">مُبلّغ</string>
   <string name="hall_of_fame_show_section">إظهار</string>
   <string name="hall_of_fame_hide_section">إخفاء</string>
   <string name="media_widget_name">تشغيل mpvRx</string>
@@ -2894,7 +2897,7 @@
     <string name="update_ci_rollback_warning">يستعيد هذا الإصدار شيفرة أقدم للتطبيق. راجع ملاحظات الإصدار واحفظ نسخة من إعداداتك قبل التثبيت.</string>
   <string name="update_download_and_install">تنزيل وتثبيت</string>
   <string name="update_background_downloading">جارٍ تنزيل تحديث التطبيق…</string>
-  <string name="update_installing">جارٍ تثبيت التحديث…</string>
+  <string name="update_preparing">جارٍ تحضير التحديث…</string>
   <string name="update_approval_required">يحتاج Android إلى موافقتك لإكمال التثبيت. اضغط على تأكيد التثبيت.</string>
   <string name="update_confirm_install">تأكيد التثبيت</string>
   <string name="update_install_complete">تم تثبيت التحديث. اضغط لفتح mpvRx.</string>

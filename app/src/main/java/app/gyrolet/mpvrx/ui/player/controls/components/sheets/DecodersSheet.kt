@@ -15,9 +15,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,6 +38,9 @@ import app.gyrolet.mpvrx.ui.player.FongMiMpv
 import app.gyrolet.mpvrx.ui.player.MediaCodecEmbed
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.RendererBackendPolicy
+import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
+import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
+import app.gyrolet.mpvrx.ui.theme.connectedShape
 import org.koin.compose.koinInject
 
 @Composable
@@ -55,30 +59,38 @@ fun DecodersSheet(
   val liveOutput = FongMiMpv.isBuildSupported &&
     listOf("vo", "gpu-api", "gpu-context", "hwdec").none { MpvConfigOverridePolicy.isOwnedByMpvConf(it) }
   val output = if (liveOutput) PlaybackSession.propString["current-vo"].collectAsState().value else null
-  val currentOutput = output?.takeIf { it.isNotBlank() } ?: PlaybackSession.videoOutput
+  val currentOutput = RendererBackendPolicy.effectiveVideoOutput(output, PlaybackSession.videoOutput)
   val mediaCodecEmbed = currentOutput == MediaCodecEmbed.VO
+  val availability by PlaybackSession.decoderAvailability.collectAsState()
+  val playback by PlaybackSession.state.collectAsState()
+  val failure = availability.takeIf { it.generation == playback.generation }
   val preferences = koinInject<DecoderPreferences>()
   val context = LocalContext.current
 
   val outputs = listOf("gpu", "gpu-next", MediaCodecEmbed.VO)
   val showOutput = liveOutput && currentOutput in outputs
+  val useTrackSheet = showOutput && LocalPlaybackSheets.current
   val outputRows: LazyListScope.() -> Unit = {
     item { TrackSectionTitle(stringResource(R.string.player_video_output)) }
-    items(outputs, key = { "output-$it" }) { vo ->
+    itemsIndexed(outputs, key = { _, vo -> "output-$vo" }) { index, vo ->
+      val unavailable = vo == MediaCodecEmbed.VO && failure?.embedUnavailable == true
       AudioTrackRow(
+        modifier = if (useTrackSheet) Modifier.padding(horizontal = 8.dp, vertical = 2.dp) else Modifier,
+        shape = connectedShape(index, outputs.size, ConnectedLayout.Vertical),
         title = when (vo) {
           "gpu" -> "GPU"
           "gpu-next" -> "GPU Next"
           else -> "MediaCodec Embed"
         },
-        details = stringResource(
+        details = if (unavailable) stringResource(R.string.player_settings_dependency) else stringResource(
           when (vo) {
             "gpu" -> R.string.decoder_gpu_detail
             "gpu-next" -> R.string.decoder_gpu_next_detail
             else -> R.string.pref_decoder_mediacodec_embed_summary
           },
         ),
-        isSelected = currentOutput == vo,
+        isSelected = currentOutput == vo && !unavailable,
+        enabled = !unavailable,
         onClick = {
           if (vo != MediaCodecEmbed.VO) preferences.gpuNext.set(vo == "gpu-next")
           preferences.mediaCodecEmbed.set(vo == MediaCodecEmbed.VO)
@@ -89,10 +101,14 @@ fun DecodersSheet(
   val decoderRows: LazyListScope.() -> Unit = {
     val decoders = Decoder.entries.minusElement(Decoder.Auto)
     if (showOutput) item { TrackSectionTitle(stringResource(R.string.player_decoding_method)) }
-    items(decoders, key = { decoder -> decoder.name }) { decoder ->
+    itemsIndexed(decoders, key = { _, decoder -> decoder.name }) { index, decoder ->
+      val unavailable = failure?.failedModes?.contains(decoder.value) == true ||
+        (mediaCodecEmbed && decoder == Decoder.HWPlus && failure?.embedUnavailable == true)
       AudioTrackRow(
+        modifier = if (useTrackSheet) Modifier.padding(horizontal = 8.dp, vertical = 2.dp) else Modifier,
+        shape = connectedShape(index, decoders.size, ConnectedLayout.Vertical),
         title = decoder.title,
-        details = stringResource(
+        details = if (unavailable) stringResource(R.string.player_settings_dependency) else stringResource(
           when (decoder) {
             Decoder.SW -> R.string.decoder_software_detail
             Decoder.HW -> R.string.decoder_hw_copy_detail
@@ -100,10 +116,10 @@ fun DecodersSheet(
             else -> R.string.decoder_auto_detail
           },
         ),
-        isSelected = if (mediaCodecEmbed) decoder == Decoder.HWPlus else selectedDecoder == decoder,
-        // HW+ stays tappable when unavailable so the tap can explain why (below)
-        // instead of the row silently doing nothing.
-        enabled = if (mediaCodecEmbed) decoder == Decoder.HWPlus else true,
+        isSelected = !unavailable && (if (mediaCodecEmbed) decoder == Decoder.HWPlus else selectedDecoder == decoder),
+        // Unsupported renderer/build combinations retain the existing explanatory tap.
+        // A decoder proven unavailable for this video is instead disabled.
+        enabled = !unavailable && (!mediaCodecEmbed || decoder == Decoder.HWPlus),
         onClick = {
           if (decoder == Decoder.HWPlus && !mediaCodecEmbed && !directMediaCodecAllowed) {
             val messageRes =
@@ -121,7 +137,7 @@ fun DecodersSheet(
     }
   }
   val title = stringResource(R.string.btn_label_decoder)
-  if (showOutput && LocalPlaybackSheets.current) {
+  if (useTrackSheet) {
     TrackSheet(
       title = title,
       onDismissRequest = onDismissRequest,
@@ -134,7 +150,7 @@ fun DecodersSheet(
     PlayerSheet(onDismissRequest, title = title) {
       BoxWithConstraints(Modifier.fillMaxWidth()) {
         val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-        val spacing = Arrangement.spacedBy(6.dp)
+        val spacing = Arrangement.spacedBy(AppConnectedShapeTokens.spacing)
         if (showOutput && maxWidth >= 536.dp) {
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             LazyColumn(Modifier.weight(1f), contentPadding = padding, verticalArrangement = spacing, content = outputRows)
