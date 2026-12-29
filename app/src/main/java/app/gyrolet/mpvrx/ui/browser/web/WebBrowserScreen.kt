@@ -76,14 +76,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.gyrolet.mpvrx.preferences.WebBrowserPreferences
-import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.Screen
-import app.gyrolet.mpvrx.presentation.components.LiquidGlassSurface
-import app.gyrolet.mpvrx.presentation.components.captureLiquidGlassBackdrop
-import app.gyrolet.mpvrx.presentation.components.rememberLiquidGlassBackdrop
-import app.gyrolet.mpvrx.presentation.components.AppTextField
-import app.gyrolet.mpvrx.ui.browser.web.components.BrowserEdgeHandle
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserSessionManager
 import app.gyrolet.mpvrx.ui.browser.web.engine.BrowserExtensionManager
 import app.gyrolet.mpvrx.ui.browser.web.engine.ExtensionPromptKind
@@ -97,6 +91,30 @@ import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.NavigationBackHandler
 import app.gyrolet.mpvrx.ui.utils.popSafely
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import app.gyrolet.mpvrx.ui.browser.web.components.AddShortcutDialog
+import app.gyrolet.mpvrx.ui.browser.web.components.BrowserHome
+import app.gyrolet.mpvrx.ui.browser.web.components.BrowserActionGrid
+import app.gyrolet.mpvrx.ui.browser.web.components.BrowserAddressField
+import app.gyrolet.mpvrx.ui.browser.web.components.BrowserStreamList
+import app.gyrolet.mpvrx.ui.browser.web.components.BrowserTabList
+import app.gyrolet.mpvrx.ui.browser.web.components.BrowserEdgeHandle
+import app.gyrolet.mpvrx.ui.browser.web.components.MenuAction
+import app.gyrolet.mpvrx.presentation.components.LiquidGlassSurface
+import app.gyrolet.mpvrx.presentation.components.captureLiquidGlassBackdrop
+import app.gyrolet.mpvrx.presentation.components.rememberLiquidGlassBackdrop
+import app.gyrolet.mpvrx.preferences.AppearancePreferences
+import app.gyrolet.mpvrx.utils.media.PlaybackSubtitleTrack
+import androidx.compose.material3.LinearProgressIndicator
+import app.gyrolet.mpvrx.ui.browser.web.components.Shortcut
+import app.gyrolet.mpvrx.ui.browser.web.components.TabInfo
+import app.gyrolet.mpvrx.ui.browser.web.components.copyText
+import app.gyrolet.mpvrx.ui.browser.web.components.formatShortcuts
+import app.gyrolet.mpvrx.ui.browser.web.components.parseShortcuts
+import app.gyrolet.mpvrx.ui.browser.web.components.shareText
+import app.gyrolet.mpvrx.ui.browser.web.engine.DetectedMediaStream
 import kotlinx.serialization.Serializable
 import kotlinx.coroutines.flow.collect
 import org.koin.compose.koinInject
@@ -301,7 +319,7 @@ private fun WebBrowserContent() {
 
     LaunchedEffect(session, selectedTabId) {
         if (!sessionManager.hasSavedSessionState(selectedTabId) &&
-            tabState.url.isBlank()
+            tabState.url.isBlank() && !isStartPage(preferences.homePage.get())
         ) {
             tabState.loadUrl(preferences.homePage.get())
         }
@@ -357,7 +375,6 @@ private fun WebBrowserContent() {
                     ?: remaining.first()
             }
         }
-        edgePanelVisible = false
     }
 
     fun navigateToAddress() {
@@ -455,16 +472,12 @@ private fun WebBrowserContent() {
                 usePlatformDefaultWidth = false,
             ),
         ) {
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(26.dp),
-                cornerRadius = 26.dp,
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
                     .fillMaxWidth(0.92f)
                     .widthIn(max = 420.dp),
-                glassColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.24f),
-                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                backdrop = browserGlassBackdrop,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Column(
                     modifier = Modifier.padding(22.dp),
@@ -617,14 +630,106 @@ private fun WebBrowserContent() {
         }
     }
 
-    BoxWithConstraints(
-        modifier = Modifier.fillMaxSize(),
-    ) {
+    val homePage = preferences.homePage.get()
+    val onStartPage = tabState.url == "about:blank" ||
+        (tabState.url.isBlank() && !sessionManager.hasSavedSessionState(selectedTabId))
+    val shortcutText by preferences.shortcuts.collectAsState()
+    val shortcuts = remember(shortcutText) { parseShortcuts(shortcutText) }
+    var showAddShortcut by remember { mutableStateOf(false) }
+
+    val youTube = youTubeStreamOf(tabState.url, tabState.title)
+    val found = listOfNotNull(youTube) + sortStreams(tabState.detectedStreams)
+
+    fun openUrl(url: String) {
+        tabState.loadUrl(url)
+        focusManager.clearFocus()
+        edgePanelVisible = false
+    }
+
+    fun goHome() = openUrl(if (isStartPage(homePage)) "about:blank" else homePage)
+
+        val actions = buildList {
+            add(MenuAction("Quay lại", Icons.RoundedFilled.ArrowBack, tabState.canGoBack) {
+                tabState.goBack(); edgePanelVisible = false
+            })
+            add(MenuAction("Tiến", Icons.RoundedFilled.ArrowForward, tabState.canGoForward) {
+                tabState.goForward(); edgePanelVisible = false
+            })
+            add(MenuAction(
+                if (tabState.isLoading) "Dừng" else "Tải lại",
+                if (tabState.isLoading) Icons.RoundedFilled.Close else Icons.RoundedFilled.Refresh,
+                !onStartPage,
+            ) {
+                if (tabState.isLoading) tabState.stop() else tabState.reload()
+                edgePanelVisible = false
+            })
+            add(MenuAction("Trang chủ", Icons.RoundedFilled.Home) { goHome() })
+            add(MenuAction("Thêm lối tắt", Icons.RoundedFilled.Star, !onStartPage) {
+                val shortcut = Shortcut(tabState.title.ifBlank { tabState.url }, tabState.url)
+                preferences.shortcuts.set(
+                    formatShortcuts(shortcuts.filterNot { it.url == shortcut.url } + shortcut),
+                )
+                edgePanelVisible = false
+            })
+            add(MenuAction("Sao chép link", Icons.RoundedFilled.ContentCopy, !onStartPage) {
+                copyText(context, tabState.url); edgePanelVisible = false
+            })
+            add(MenuAction("Chia sẻ", Icons.RoundedFilled.Share, !onStartPage) {
+                shareText(context, tabState.url); edgePanelVisible = false
+            })
+            add(MenuAction(
+                if (preferences.desktopMode.get()) "Chế độ di động" else "Chế độ máy tính",
+                Icons.RoundedFilled.Language,
+            ) {
+                preferences.desktopMode.set(!preferences.desktopMode.get())
+                if (!onStartPage) tabState.reload()
+                edgePanelVisible = false
+            })
+            add(MenuAction(
+                if (extensionState.installed && extensionState.enabled) "uBlock: bật" else "uBlock",
+                Icons.RoundedFilled.Lock,
+                !extensionState.busy,
+            ) {
+                edgePanelVisible = false
+                showExtensionDialog = true
+                extensionManager.refresh()
+            })
+            add(MenuAction("Thoát", Icons.RoundedFilled.Close) {
+                edgePanelVisible = false
+                backStack.popSafely()
+            })
+            add(MenuAction("Đổi cạnh", Icons.RoundedFilled.Flip) { switchEdgeSide() })
+    }
+
+    // yt-dlp can often resolve the page itself even when nothing was captured.
+    val page = tabState.url.takeIf { it.startsWith("http") && youTube == null }?.let {
+        DetectedMediaStream(it, "PAGE", it, tabState.title)
+    }
+
+    fun playStream(stream: DetectedMediaStream) {
+        sessionManager.pauseAllMedia()
+        // YouTube is resolved by yt-dlp, which brings its own headers and subtitles.
+        val resolvedByYtdlp = stream.type == "YOUTUBE"
+        val subtitles = if (resolvedByYtdlp) emptyList() else tabState.detectedSubtitles
+        MediaUtils.playFile(
+            source = stream.url,
+            context = context,
+            launchSource = "web_browser",
+            title = stream.pageTitle.ifBlank { stream.url },
+            headers = if (resolvedByYtdlp || stream.type == "PAGE") null
+                      else mapOf("Referer" to stream.pageUrl) + stream.headers,
+            subtitleTracks = subtitles.map {
+                PlaybackSubtitleTrack(url = it.url, label = it.label, languageCode = "vi")
+            },
+            enabledSubtitles = listOfNotNull(subtitles.firstOrNull()?.let { Uri.parse(it.url) }),
+        )
+        edgePanelVisible = false
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val browserMaxHeight = maxHeight
         val browserMaxHeightPx = constraints.maxHeight.toFloat()
-        Box(
-            modifier = Modifier.fillMaxSize(),
-        ) {
+
         key(selectedTabId) {
             Box(
                 modifier = Modifier
@@ -637,17 +742,35 @@ private fun WebBrowserContent() {
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (onStartPage) {
+                    BrowserHome(
+                        shortcuts = shortcuts,
+                        onOpen = { openUrl(it) },
+                        onAdd = { showAddShortcut = true },
+                        onRemove = { removed ->
+                            preferences.shortcuts.set(formatShortcuts(shortcuts - removed))
+                        },
+                    ) {
+                        BrowserAddressField(
+                            address = if (address == "about:blank") "" else address,
+                            onAddressChange = { address = it },
+                            onGo = { navigateToAddress() },
+                            onSearchEngine = { preferences.searchEngineUrl.set(it) },
+                        )
+                    }
+                }
             }
         }
 
-        if (edgePanelVisible) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable {
-                        edgePanelVisible = false
-                    },
+        if (tabState.isLoading) {
+            LinearProgressIndicator(
+                progress = { tabState.progress.coerceIn(0, 100) / 100f },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
             )
+        }
+
+        if (edgePanelVisible) {
+            Box(modifier = Modifier.fillMaxSize().clickable { edgePanelVisible = false })
         }
 
         AnimatedVisibility(
@@ -659,39 +782,34 @@ private fun WebBrowserContent() {
                 if (edgeSide == "left") -width else width
             } + fadeOut(),
             modifier = Modifier
-                .align(
-                    if (edgeSide == "left") {
-                        Alignment.CenterStart
-                    } else {
-                        Alignment.CenterEnd
-                    }
-                )
+                .align(if (edgeSide == "left") Alignment.CenterStart else Alignment.CenterEnd)
                 .fillMaxHeight()
-                .fillMaxWidth(0.82f),
+                .fillMaxWidth(0.86f),
         ) {
             LiquidGlassSurface(
-                shape = RoundedCornerShape(26.dp),
-                cornerRadius = 26.dp,
+                shape = RoundedCornerShape(28.dp),
+                cornerRadius = 28.dp,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(6.dp),
                 glassColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.22f),
-                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
                 backdrop = browserGlassBackdrop,
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp),
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(28.dp)
+                            .height(20.dp)
                             .pointerInput(edgeSide) {
                                 var dragDistance = 0f
-
                                 detectHorizontalDragGestures(
                                     onHorizontalDrag = { change, amount ->
                                         dragDistance += amount
@@ -703,13 +821,10 @@ private fun WebBrowserContent() {
                                         } else {
                                             dragDistance > 60f
                                         }
-
                                         if (outward) edgePanelVisible = false
                                         dragDistance = 0f
                                     },
-                                    onDragCancel = {
-                                        dragDistance = 0f
-                                    },
+                                    onDragCancel = { dragDistance = 0f },
                                 )
                             },
                         contentAlignment = Alignment.Center,
@@ -719,526 +834,102 @@ private fun WebBrowserContent() {
                                 .width(36.dp)
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                                ),
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)),
                         )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        tabIds.toList().forEach { id ->
+                    BrowserAddressField(
+                        address = if (address == "about:blank") "" else address,
+                        onAddressChange = { address = it },
+                        onGo = { navigateToAddress() },
+                        onSearchEngine = { preferences.searchEngineUrl.set(it) },
+                    )
+
+                    BrowserActionGrid(actions)
+
+                    Text(
+                        "Luồng media (${found.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (tabState.detectedSubtitles.isNotEmpty()) {
+                        Text(
+                            "Đã tìm thấy phụ đề tiếng Việt (${tabState.detectedSubtitles.size})",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    BrowserStreamList(
+                        streams = found + listOfNotNull(page),
+                        onPlay = { playStream(it) },
+                        onCopy = { copyText(context, it.url) },
+                    )
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Tab (${tabIds.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { createNewTab() }) { Text("+ Tab mới") }
+                    }
+                    BrowserTabList(
+                        tabs = tabIds.mapIndexed { index, id ->
                             val state = sessionManager.getTabState(id)
-                            val label = state?.title
-                                ?.takeIf { it.isNotBlank() }
-                                ?: state?.url
-                                    ?.takeIf { it.isNotBlank() }
-                                ?: "Tab ${tabIds.indexOf(id) + 1}"
-
-                            val selected = id == selectedTabId
-                            val chipShape = RoundedCornerShape(20.dp)
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(chipShape)
-                                    .background(
-                                        if (selected) {
-                                            MaterialTheme.colorScheme.secondaryContainer.copy(
-                                                alpha = 0.72f,
-                                            )
-                                        } else {
-                                            MaterialTheme.colorScheme.surface.copy(
-                                                alpha = 0.16f,
-                                            )
-                                        },
-                                        chipShape,
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary.copy(
-                                                alpha = 0.42f,
-                                            )
-                                        } else {
-                                            MaterialTheme.colorScheme.outline.copy(
-                                                alpha = 0.18f,
-                                            )
-                                        },
-                                        shape = chipShape,
-                                    ),
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        selectedTabId = id
-                                        edgePanelVisible = false
-                                    },
-                                ) {
-                                    Text(
-                                        text = label,
-                                        maxLines = 1,
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        closeTab(id)
-                                    },
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                            CircleShape,
-                                        )
-                                        .border(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
-                                            CircleShape,
-                                        ),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.RoundedFilled.Close,
-                                        contentDescription = "Close tab",
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { createNewTab() },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                    CircleShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
-                                    CircleShape,
-                                ),
-                        ) {
-                            Text(
-                                "+",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
+                            val url = state?.url.orEmpty().takeIf { it != "about:blank" }.orEmpty()
+                            TabInfo(
+                                id = id,
+                                title = state?.title?.takeIf { it.isNotBlank() && it != "about:blank" }
+                                    ?: url.ifBlank { "Tab ${index + 1}" },
+                                selected = id == selectedTabId,
                             )
-                        }
-
-                        IconButton(
-                            onClick = { switchEdgeSide() },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                    CircleShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
-                                    CircleShape,
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.RoundedFilled.Flip,
-                                contentDescription = "Switch panel edge",
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val addressControlShape = RoundedCornerShape(50)
-
-                        IconButton(
-                            onClick = {
-                                tabState.loadUrl(preferences.homePage.get())
-                                focusManager.clearFocus()
-                                edgePanelVisible = false
-                            },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                    CircleShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
-                                    CircleShape,
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.RoundedFilled.Home,
-                                contentDescription = "Home",
-                            )
-                        }
-
-                        AppTextField(
-                            value = address,
-                            onValueChange = { address = it },
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(addressControlShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.24f),
-                                    addressControlShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.24f),
-                                    addressControlShape,
-                                ),
-                            singleLine = true,
-                            placeholder = {
-                                androidx.compose.material3.Text("Search or enter address")
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.RoundedFilled.Search,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            },
-                            trailingIcon = {
-                                if (address.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { address = "" },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.RoundedFilled.Close,
-                                            contentDescription = "Clear address",
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            },
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                imeAction = ImeAction.Go,
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onGo = { navigateToAddress() },
-                            ),
-                            shape = RoundedCornerShape(24.dp),
-                        )
-
-                        IconButton(
-                            onClick = {
-                                if (tabState.isLoading) {
-                                    tabState.stop()
-                                } else if (tabState.url.isNotBlank()) {
-                                    tabState.reload()
-                                } else {
-                                    tabState.loadUrl(preferences.homePage.get())
-                                }
-                            },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                    CircleShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
-                                    CircleShape,
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = if (tabState.isLoading) {
-                                    Icons.RoundedFilled.Close
-                                } else {
-                                    Icons.RoundedFilled.Refresh
-                                },
-                                contentDescription = if (tabState.isLoading) {
-                                    "Stop loading"
-                                } else {
-                                    "Reload"
-                                },
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                edgePanelVisible = false
-                                backStack.popSafely()
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                    CircleShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.20f),
-                                    CircleShape,
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.RoundedFilled.Close,
-                                contentDescription = "Exit Web Browser",
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                tabState.goForward()
-                                edgePanelVisible = false
-                            },
-                            enabled = tabState.canGoForward,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(
-                                        alpha = if (tabState.canGoForward) 0.20f else 0.08f,
-                                    ),
-                                    CircleShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(
-                                        alpha = if (tabState.canGoForward) 0.20f else 0.08f,
-                                    ),
-                                    CircleShape,
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.RoundedFilled.ArrowForward,
-                                contentDescription = "Forward",
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        val extensionActive =
-                            extensionState.installed && extensionState.enabled
-
-                        TextButton(
-                            onClick = {
-                                showExtensionDialog = true
-                                extensionManager.refresh()
-                            },
-                            enabled = !extensionState.busy,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                    RoundedCornerShape(50),
-                                )
-                                .border(
-                                    1.dp,
-                                    if (extensionActive) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
-                                    },
-                                    RoundedCornerShape(50),
-                                ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                extensionState.busy ->
-                                                    MaterialTheme.colorScheme.tertiary
-                                                extensionActive ->
-                                                    MaterialTheme.colorScheme.primary
-                                                else ->
-                                                    MaterialTheme.colorScheme.outline
-                                            },
-                                        ),
-                                )
-
-                                Text(
-                                    when {
-                                        extensionState.busy -> "uBlock ..."
-                                        extensionState.installed && extensionState.enabled ->
-                                            "uBlock ON"
-                                        extensionState.installed -> "uBlock OFF"
-                                        else -> "uBlock"
-                                    },
-                                    color = if (extensionActive) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                            ),
-                    ) {
-                        if (tabState.isLoading) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(
-                                        tabState.progress.coerceIn(0, 100) / 100f,
-                                    )
-                                    .fillMaxHeight()
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                    }
-
-                    val youTube = youTubeStreamOf(tabState.url, tabState.title)
-                    val streams = listOfNotNull(youTube) + tabState.detectedStreams
-
-                    if (streams.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Luồng media (${streams.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-
-                            streams.take(3).forEach { stream ->
-                                val streamTitle =
-                                    stream.pageTitle.ifBlank { stream.url }
-
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(
-                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.20f),
-                                            RoundedCornerShape(18.dp),
-                                        )
-                                        .border(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
-                                            RoundedCornerShape(18.dp),
-                                        )
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = stream.type.uppercase(),
-                                            color = MaterialTheme.colorScheme.primary,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.weight(1f),
-                                        )
-
-                                        TextButton(
-                                            onClick = {
-                                                sessionManager.pauseAllMedia()
-                                                MediaUtils.playFile(
-                                                    source = stream.url,
-                                                    context = context,
-                                                    launchSource = "web_browser",
-                                                    title = streamTitle,
-                                                    headers = if (stream.type == "YOUTUBE") null
-                                                              else mapOf("Referer" to stream.pageUrl),
-                                                )
-                                                edgePanelVisible = false
-                                            },
-                                        ) {
-                                            Text("Phát")
-                                        }
-                                    }
-
-                                    Text(
-                                        text = streamTitle,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                    )
-
-                                    Text(
-                                        text = stream.url,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
+                        },
+                        onSelect = { selectedTabId = it; edgePanelVisible = false },
+                        onCloseTab = { closeTab(it) },
+                    )
                 }
             }
-
-
         }
 
         BrowserEdgeHandle(
             modifier = Modifier
-                .align(
-                    if (edgeSide == "left") {
-                        Alignment.CenterStart
-                    } else {
-                        Alignment.CenterEnd
-                    }
-                )
-                .offset(
-                    y = browserMaxHeight * edgePosition - 44.dp
-                ),
+                .align(if (edgeSide == "left") Alignment.CenterStart else Alignment.CenterEnd)
+                .offset(y = browserMaxHeight * edgePosition - 44.dp),
             onOpen = { edgePanelVisible = true },
             onClose = { edgePanelVisible = false },
-            onMove = { delta ->
-                moveEdgeHandle(delta, browserMaxHeightPx)
-            },
+            onMove = { delta -> moveEdgeHandle(delta, browserMaxHeightPx) },
             isLeft = edgeSide == "left",
         )
     }
+
+    if (isTopScreen && showAddShortcut) {
+        AddShortcutDialog(
+            onAdd = { name, input ->
+                val url = resolveBrowserAddress(input, preferences.searchEngineUrl.get())
+                if (url.isNotEmpty()) {
+                    preferences.shortcuts.set(
+                        formatShortcuts(shortcuts + Shortcut(name.ifBlank { input }, url)),
+                    )
+                }
+                showAddShortcut = false
+            },
+            onDismiss = { showAddShortcut = false },
+        )
     }
 }
+
+private fun isStartPage(url: String) = url.isBlank() || url == "about:blank"
+
+/** Adaptive playlists first, then video files by size, then audio. */
+private fun sortStreams(streams: List<DetectedMediaStream>) = streams.sortedWith(
+    compareBy<DetectedMediaStream> {
+        when (it.type) {
+            "HLS", "DASH" -> 0
+            "PROGRESSIVE" -> 1
+            else -> 2
+        }
+    }.thenByDescending { it.sizeBytes },
+)
 
 private fun resolveBrowserAddress(
     input: String,

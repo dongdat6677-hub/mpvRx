@@ -16,7 +16,11 @@ data class DetectedMediaStream(
     val type: String,
     val pageUrl: String,
     val pageTitle: String,
+    val headers: Map<String, String> = emptyMap(),
+    val sizeBytes: Long = 0,
 )
+
+data class DetectedSubtitle(val url: String, val label: String)
 
 class BrowserTabState(
     private val session: GeckoSession,
@@ -68,12 +72,27 @@ class BrowserTabState(
         private set
 
     fun addDetectedStream(stream: DetectedMediaStream) {
-        if (detectedStreams.any { it.url == stream.url }) return
-        detectedStreams = (detectedStreams + stream).takeLast(20)
+        val old = detectedStreams.firstOrNull { it.url == stream.url }
+        if (old != null) {
+            // Keep the report that carries the most request headers.
+            if (stream.headers.size <= old.headers.size) return
+            detectedStreams = detectedStreams.map { if (it.url == stream.url) stream else it }
+            return
+        }
+        detectedStreams = (detectedStreams + stream).takeLast(60)
+    }
+
+    var detectedSubtitles by mutableStateOf<List<DetectedSubtitle>>(emptyList())
+        private set
+
+    fun addDetectedSubtitle(subtitle: DetectedSubtitle) {
+        if (detectedSubtitles.any { it.url == subtitle.url }) return
+        detectedSubtitles = (detectedSubtitles + subtitle).takeLast(8)
     }
 
     private fun clearDetectedStreams() {
         detectedStreams = emptyList()
+        detectedSubtitles = emptyList()
     }
 
     private var media: org.mozilla.geckoview.MediaSession? = null
@@ -104,7 +123,7 @@ class BrowserTabState(
                 ) {
                     val newUrl = url.orEmpty()
                     updatePermissionOrigin(newUrl)
-                    if (this@BrowserTabState.url != newUrl) {
+                    if (this@BrowserTabState.url.substringBefore('#') != newUrl.substringBefore('#')) {
                         clearDetectedStreams()
                     }
                     this@BrowserTabState.url = newUrl

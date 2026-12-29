@@ -112,7 +112,7 @@ object WebBrowserPreferencesScreen : ScrollableSettingsScreen {
                                         onValueChange = onValueChange,
                                         modifier = Modifier.fillMaxWidth(),
                                         placeholder = {
-                                            Text("https://www.google.com/")
+                                            Text("about:blank")
                                         },
                                         keyboardOptions = KeyboardOptions(
                                             keyboardType = KeyboardType.Uri

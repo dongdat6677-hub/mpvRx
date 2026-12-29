@@ -163,7 +163,8 @@ class BrowserSessionManager(
             val sourceSession = sender.session ?: return null
             val payload = message as? JSONObject ?: return null
 
-            if (payload.optString("type") != "media_found") {
+            val kind = payload.optString("type")
+            if (kind != "media_found" && kind != "subtitle_found") {
                 return null
             }
 
@@ -185,23 +186,44 @@ class BrowserSessionManager(
                 return null
             }
 
-            val mediaType = payload.optString("mediaType").uppercase()
-            if (mediaType !in SUPPORTED_MEDIA_TYPES) {
-                return null
-            }
-
             val tabId = sessions.entries
                 .firstOrNull { it.value === sourceSession }
                 ?.key ?: return null
 
             val state = tabStates[tabId] ?: return null
 
+            if (kind == "subtitle_found") {
+                val label = payload.optString("label").take(80).ifBlank { "Tiếng Việt" }
+                state.addDetectedSubtitle(DetectedSubtitle(mediaUrl, label))
+                return null
+            }
+
+            val mediaType = payload.optString("mediaType").uppercase()
+            if (mediaType !in SUPPORTED_MEDIA_TYPES) {
+                return null
+            }
+
+            val headers = LinkedHashMap<String, String>()
+            payload.optJSONObject("headers")?.let { json ->
+                json.keys().forEach { name ->
+                    val value = json.optString(name)
+                    if (HEADER_NAME.matches(name) && name.lowercase() !in BLOCKED_HEADERS &&
+                        value.isNotBlank() && value.length < 8192 &&
+                        value.none { it == '\r' || it == '\n' }
+                    ) {
+                        headers[name] = value
+                    }
+                }
+            }
+
             state.addDetectedStream(
                 DetectedMediaStream(
                     url = mediaUrl,
                     type = mediaType,
                     pageUrl = pageUrl,
-                    pageTitle = payload.optString("pageTitle"),
+                    pageTitle = payload.optString("pageTitle").ifBlank { state.title },
+                    headers = headers,
+                    sizeBytes = payload.optLong("size", 0),
                 ),
             )
             return null
@@ -464,4 +486,11 @@ private const val STREAM_DETECTOR_URI =
     "resource://android/assets/mpvrx_stream_detector/"
 private const val STREAM_DETECTOR_ID = "mpvrx-stream-detector@mpvrx.local"
 private const val STREAM_NATIVE_APP = "browser"
-private val SUPPORTED_MEDIA_TYPES = setOf("HLS", "DASH", "PROGRESSIVE")
+private val SUPPORTED_MEDIA_TYPES = setOf("HLS", "DASH", "PROGRESSIVE", "AUDIO")
+private val HEADER_NAME = Regex("[A-Za-z0-9_-]+")
+
+// These belong to one particular request and would break the player's own requests.
+private val BLOCKED_HEADERS = setOf(
+    "host", "connection", "content-length", "content-type", "range", "if-range",
+    "if-modified-since", "if-none-match", "accept-encoding", "te", "priority",
+)

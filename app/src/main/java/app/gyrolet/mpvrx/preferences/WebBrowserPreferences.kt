@@ -21,7 +21,20 @@ class WebBrowserPreferences(
 ) {
   val homePage = preferenceStore.getString(
     "web_browser_home_page",
-    "https://www.google.com/",
+    "about:blank", // about:blank shows the built-in start page
+  )
+
+  /** One shortcut per line: name, a tab, then the address. */
+  val shortcuts = preferenceStore.getString(
+    "web_browser_shortcuts",
+    listOf(
+      "YouTube\thttps://m.youtube.com/",
+      "Google\thttps://www.google.com/",
+      "GitHub\thttps://github.com/",
+      "X\thttps://x.com/",
+      "Facebook\thttps://m.facebook.com/",
+      "TikTok\thttps://www.tiktok.com/",
+    ).joinToString("\n"),
   )
 
   val searchEngineUrl = preferenceStore.getString(
