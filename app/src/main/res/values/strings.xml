@@ -3648,4 +3648,7 @@
   <string name="web_browser_desktop_title">Desktop Mode</string>
   <string name="web_browser_desktop_summary">Request desktop versions of websites</string>
 
+  <string name="dynamic_crop">Dynamic crop</string>
+  <string name="dynamic_crop_summary">Enlarge letterboxed scenes in landscape and return to Fit for full frames.</string>
+  <string name="dynamic_crop_config">Video geometry is controlled by mpv.conf.</string>
 </resources>

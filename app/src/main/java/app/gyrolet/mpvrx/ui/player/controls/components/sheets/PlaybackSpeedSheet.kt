@@ -79,7 +79,7 @@ fun PlaybackSpeedSheet(
   }
   // Slider drags stay local (label live) and commit once on release: writing
   // speed on every drag tick re-trims the native audio queue each time.
-  var sliderSpeed by remember(speed) { mutableFloatStateOf(speed) }
+  var sliderSpeed by remember(speed) { mutableFloatStateOf(speed.coerceIn(0.1f, 4f)) }
   PlayerSheet(
     onDismissRequest = onDismissRequest,
     title = stringResource(R.string.btn_label_speed),
@@ -113,7 +113,7 @@ fun PlaybackSpeedSheet(
             if (!stackValue) valueLabel()
             RepeatingIconButton(
               onClick = {
-                sliderSpeed = (sliderSpeed - 0.05f).coerceAtLeast(0.05f)
+                sliderSpeed = (sliderSpeed - 0.05f).coerceAtLeast(0.1f)
                 adjustSpeed(sliderSpeed)
               },
               enabled = speedControlEnabled,

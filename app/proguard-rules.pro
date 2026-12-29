@@ -106,3 +106,5 @@
     java.lang.Object readResolve();
 }
 
+# UI jank diagnostics use route class names; preserve names, not route fields or methods.
+-keepnames class * implements app.gyrolet.mpvrx.presentation.Screen

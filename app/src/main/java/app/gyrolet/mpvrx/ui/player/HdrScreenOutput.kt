@@ -22,7 +22,7 @@ import app.gyrolet.mpvrx.domain.hdr.HdrToysProfile
  * Every mode below owns the mpv HDR/color-output state needed by its pipeline. Linear HDR requires
  * inverse tone mapping with the saved algorithm. Other modes use their own tone mapping.
  *
- * - [OFF]                — leave native profile/config options alone, except the FongMi PQ correction.
+ * - [OFF]                — leave native profile/config options alone.
  * - [LINEAR_PASSTHROUGH] — hdr-toys pipeline that sends PQ HDR to an HDR display.
  * - [BT_2100_PQ]         — HDR10 hdr-toys pipeline.
  * - [BT_2100_HLG]        — HLG hdr-toys pipeline.
@@ -153,13 +153,11 @@ internal fun hdrScreenOutputSettings(
 ): List<Pair<String, String>> {
   val settings =
     when (mode) {
-      HdrScreenMode.OFF -> nativeHdrSettings(nativePq)
+      HdrScreenMode.OFF -> emptyList()
       HdrScreenMode.LINEAR -> linearHdrSettings(algorithm)
       else -> hdrToysSettings(checkNotNull(mode.hdrToysProfile), displayPeakNits)
     }
 
-  // Explicit modes still own a complete color profile. OFF only requests the small
-  // native-PQ correction; all other options must remain governed by mpv's profile/config.
   if (mode != HdrScreenMode.OFF) {
     check(settings.map { it.first }.toSet() == HDR_OWNED_PROPERTIES.toSet()) {
       "Incomplete HDR output settings for $mode"
@@ -192,25 +190,6 @@ private fun commonSettings(
     "tone-mapping-visualize" to "no",
     "glsl-shader-opts" to shaderOptions,
   )
-
-private fun nativeHdrSettings(nativePq: Boolean): List<Pair<String, String>> =
-  if (nativePq) {
-    // Keep the FongMi native PQ highlight correction, but do not turn on GPU peak detection
-    // or rewrite unrelated options. E.g. mpv's fast profile deliberately disables peak detection.
-    listOf(
-      "target-colorspace-hint" to "yes",
-      "target-colorspace-hint-mode" to "target",
-      "target-prim" to "bt.2020",
-      "target-trc" to "pq",
-      "target-peak" to "250",
-      "tone-mapping" to "spline",
-      "inverse-tone-mapping" to "no",
-    )
-  } else {
-    // No app HDR mode means no app color profile. In particular, don't replace a user's
-    // mpv.conf/profile peak detection or shader options with our own "auto" defaults.
-    emptyList()
-  }
 
 private fun hdrToysSettings(
   profile: HdrToysProfile,
@@ -275,12 +254,8 @@ internal fun applyHdrScreenOutputProperties(
   boostSdrToHdr: Boolean = false,
   preview: HdrPreview = HdrPreview(),
 ) {
-  val nativePq =
-    mode == HdrScreenMode.OFF && FongMiMpv.isBuildSupported &&
-      PlaybackSession.videoOutput == "gpu-next" &&
-      PlaybackSession.getPropertyString("video-params/gamma") == "pq"
   val requestedOptions =
-    hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr, nativePq, preview.algorithm)
+    hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr, preview.algorithm)
       .map { (property, value) ->
         property to when {
           property == "target-peak" && preview.peakNits != null ->
@@ -289,4 +264,54 @@ internal fun applyHdrScreenOutputProperties(
         }
       }
   PlaybackSession.applyHdrOutputOptions(requestedOptions)
+}
+
+/**
+ * Tracks temporary HDR option changes for one native core. Capture each option before its first
+ * actual change, after the selected profile, mpv.conf and any user settings have taken effect.
+ * Release only options this controller changed; OFF with nothing to release performs no reads
+ * or writes. Call under the playback native lock.
+ */
+internal class HdrOutputOptionState {
+  private val originals = linkedMapOf<String, String>()
+
+  fun reset() {
+    originals.clear()
+  }
+
+  fun apply(
+    requested: List<Pair<String, String>>,
+    isOwned: (String) -> Boolean,
+    read: (String) -> String?,
+    write: (List<Pair<String, String>>) -> Unit,
+  ) {
+    val wanted = requested.toMap().filterKeys { !isOwned(it) }
+    // A config-owned option is never restored or overwritten by the app.
+    originals.keys.removeAll { isOwned(it) }
+    if (wanted.isEmpty() && originals.isEmpty()) return
+
+    val releasing = originals.keys.filter { it !in wanted }
+    val changes = linkedMapOf<String, String>()
+
+    for (name in releasing) {
+      val previous = originals.getValue(name)
+      val current = read(name) ?: continue
+      if (current != previous) changes[name] = previous
+    }
+    for ((name, value) in wanted) {
+      val current = read(name) ?: continue
+      if (current != value) {
+        // Retain the original even if the write throws or the renderer rejects it.
+        originals.putIfAbsent(name, current)
+        changes[name] = value
+      }
+    }
+    if (changes.isNotEmpty()) write(changes.toList())
+
+    // A native option may be temporarily unavailable or a write may be rejected. Do not lose
+    // the saved value until we can verify it has actually been restored.
+    for (name in releasing) {
+      if (read(name) == originals[name]) originals.remove(name)
+    }
+  }
 }
