@@ -2,22 +2,24 @@ name: Sync Upstream
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
+  repository_dispatch:
+    types: [mpvlib_release_published]
 
 permissions:
-  contents: write
+  contents: read
   actions: write
 
 concurrency:
-  group: upstream-sync-${{ github.repository }}
+  group: upstream-sync
   cancel-in-progress: false
 
 jobs:
   sync:
-    name: Sync upstream master
+    name: Sync upstream and mpvlib
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
 
     steps:
       - name: Checkout fork master
@@ -25,42 +27,71 @@ jobs:
         with:
           ref: master
           fetch-depth: 0
-          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          # Upstream build scripts run below, so no token is left in the checkout.
+          persist-credentials: false
 
       - name: Configure Git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Fetch upstream and fork
-        run: |
-          set -euo pipefail
-          git remote add upstream https://github.com/Riteshp2001/mpvRx.git
-          git fetch origin --prune
-          git fetch upstream --prune
-          git checkout -B master origin/master
+      - name: Apply upstream changes
+        run: python3 -I .github/scripts/sync_upstream.py https://github.com/Riteshp2001/mpvRx.git master
 
-      - name: Merge upstream into fork master
+      - name: Use the latest mpvlib release of the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
-          if git merge --no-edit -X ours upstream/master; then
-            echo "Upstream merge completed."
-          else
-            git merge --abort || true
-            echo "::error::Upstream merge failed. Fork master was not changed."
-            exit 1
+          tag="$(gh api repos/dongdat6677-hub/mpvlibAndroid/releases/latest --jq .tag_name || true)"
+          if [[ ! "$tag" =~ ^v[0-9]+(\.[0-9]+){3}$ ]]; then
+            echo "No usable mpvlib release; keeping the current version."
+            exit 0
+          fi
+          version="${tag#v}"
+
+          sed -i -E "s/^mpvlib = \"[^\"]+\"$/mpvlib = \"$version\"/" gradle/libs.versions.toml
+          sed -i 's#github.com/Riteshp2001/mpvlibAndroid/releases/download#github.com/dongdat6677-hub/mpvlibAndroid/releases/download#' settings.gradle.kts
+
+          if ! git diff --quiet; then
+            git commit -am "Use mpvlib $version"
           fi
 
-      - name: Push synchronized master
+      - name: Check for something to publish
+        id: pending
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/master)" ]]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 17
+        if: steps.pending.outputs.yes
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Verify that the merged code compiles
+        if: steps.pending.outputs.yes
         run: |
           set -euo pipefail
-          git push origin HEAD:refs/heads/master
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;34.0.0"
+          chmod +x ./gradlew
+          ./gradlew :app:compileStandardReleaseKotlin -PtargetAbi=arm64-v8a --no-daemon --max-workers=2
 
-      - name: Trigger Standard ARM64-v8a build
+      - name: Push to master and build
+        if: steps.pending.outputs.yes
         env:
+          SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
           GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh workflow run build-standard-arm64.yml --ref master
+          changed="$(git diff --name-only origin/master HEAD)"
+          git push "https://x-access-token:${SYNC_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/master
+          # A change to these two files already starts the build through its push trigger.
+          if ! grep -qxE 'gradle/libs.versions.toml|settings.gradle.kts' <<<"$changed"; then
+            gh workflow run build-standard-arm64.yml --ref master
+          fi
