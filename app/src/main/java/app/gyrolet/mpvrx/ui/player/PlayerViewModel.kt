@@ -64,6 +64,12 @@ import app.gyrolet.mpvrx.repository.subtitle.OnlineSubtitle
 import app.gyrolet.mpvrx.repository.subtitle.OnlineSubtitleOrchestrator
 import app.gyrolet.mpvrx.repository.subtitle.OnlineSubtitleSearchMode
 import app.gyrolet.mpvrx.repository.subtitle.OnlineSubtitleSearchRequest
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.AdultSubtitleFinder
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.AdultVideoCode
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.Cue
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.CueTranslator
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.GoogleLineEngine
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.SubtitleDocument
 import app.gyrolet.mpvrx.repository.wyzie.WyzieSearchRepository
 import app.gyrolet.mpvrx.ui.player.ScriptCurlBridge
 import app.gyrolet.mpvrx.ui.player.anime4k.Anime4KUiState
@@ -4972,6 +4978,133 @@ class PlayerViewModel(
     }
   }
 
+  private val vietsubHttp: okhttp3.OkHttpClient by inject()
+  private var vietsubJob: Job? = null
+
+  /**
+   * One tap: a Vietnamese subtitle from the web, else a good subtitle in another language
+   * translated in full, else one made from the video's own audio. Tapping again cancels.
+   */
+  fun autoVietsub() {
+    if (vietsubJob?.isActive == true) {
+      vietsubJob?.cancel()
+      showToast(appContext.getString(R.string.vietsub_cancelled))
+      return
+    }
+    if (_isGeneratingSubtitles.value) return
+    val videoUri = currentVideoUriForSubtitleGeneration()
+    if (videoUri == null) {
+      showToast(appContext.getString(R.string.vietsub_no_video))
+      return
+    }
+    val title = currentMediaTitle
+    val code =
+      AdultVideoCode.find(title)
+        ?: host?.currentMediaLookupHint()?.let { AdultVideoCode.find(Uri.decode(it.substringBefore('?')).substringAfterLast('/')) }
+    val durationMs = (_preciseDuration.value * 1000f).toLong()
+    val generation = PlaybackSession.state.value.generation
+    val mediaInput = currentRealtimeMediaInput()
+
+    fun status(
+      progress: Float,
+      message: String,
+    ) {
+      _subtitleGenerationProgress.value = progress
+      _subtitleGenerationStatus.value = message
+    }
+
+    vietsubJob =
+      viewModelScope.launch(Dispatchers.IO) {
+        _isGeneratingSubtitles.value = true
+        val finder = AdultSubtitleFinder(vietsubHttp)
+        val translator = GoogleLineEngine(vietsubHttp)
+
+        suspend fun deliver(
+          cues: List<Cue>,
+          message: Int,
+        ) {
+          val base = (code ?: title.substringBeforeLast('.')).replace(Regex("[\\\\/:*?\"<>|]"), " ").trim().take(120)
+          val saved =
+            saveTranslatedSubtitle(videoUri, "${base.ifBlank { "video" }}.vi.srt", "srt", "vi", SubtitleDocument.toSrt(cues))
+              ?: error("Could not save the subtitle")
+          withContext(Dispatchers.Main) {
+            // Another video may have started while this one was being prepared.
+            if (generation == PlaybackSession.state.value.generation) addSubtitle(saved, select = true)
+            showToast(appContext.getString(message))
+          }
+        }
+
+        suspend fun translate(cues: List<Cue>): List<Cue>? {
+          val report =
+            CueTranslator.translate(cues, translator) { done, total ->
+              status(done.toFloat() / total, appContext.getString(R.string.vietsub_translating, done, total))
+            }
+          return report.cues.takeIf { report.untranslated <= cues.size / 10 }
+        }
+
+        try {
+          val query = code ?: MediaInfoParser.parse(title).title.ifBlank { title.substringBeforeLast('.') }
+          status(0.05f, appContext.getString(R.string.vietsub_searching, query))
+          val results =
+            try {
+              finder.search(query, isCode = code != null)
+            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+              throw cancellation
+            } catch (error: Exception) {
+              Log.w(TAG, "Adult subtitle search failed", error)
+              emptyList()
+            }
+
+          status(0.3f, appContext.getString(R.string.vietsub_downloading))
+          val vietnamese =
+            results
+              .filter(AdultSubtitleFinder::isVietnamese)
+              .sortedByDescending { it.downloadCount ?: 0 }
+              .take(6)
+              .firstNotNullOfOrNull { candidate ->
+                finder.download(candidate).takeIf { SubtitleDocument.score(it, durationMs) > 0 }
+              }
+          if (vietnamese != null) {
+            deliver(vietnamese, R.string.vietsub_found)
+            return@launch
+          }
+
+          val foreign =
+            AdultSubtitleFinder
+              .translationCandidates(results)
+              .map { finder.download(it) }
+              .filter { SubtitleDocument.score(it, durationMs) > 0 }
+              .maxByOrNull { SubtitleDocument.score(it, durationMs) }
+          val translated = foreign?.let { translate(it) }
+          if (translated != null) {
+            deliver(translated, R.string.vietsub_translated)
+            return@launch
+          }
+
+          check(mediaInput != null && durationMs > 0) { appContext.getString(R.string.vietsub_no_audio) }
+          status(0f, appContext.getString(R.string.vietsub_generating))
+          val spoken = if (code != null) "ja" else aiPreferences.sttLanguage.get().trim().ifBlank { null }
+          val generated =
+            subtitleGenerationService
+              .generateSubtitles(mediaInput, durationMs, spoken, "srt") { status(it.progress, it.stage) }
+              .getOrThrow()
+          val speech = SubtitleDocument.collapseRepeats(SubtitleDocument.parse(generated.content))
+          val result = translate(speech) ?: error(appContext.getString(R.string.vietsub_translate_failed))
+          deliver(result, R.string.vietsub_generated)
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+          throw cancellation
+        } catch (error: Exception) {
+          Log.e(TAG, "Automatic Vietnamese subtitle failed", error)
+          withContext(Dispatchers.Main) {
+            showToast(appContext.getString(R.string.vietsub_failed, error.message.orEmpty()))
+          }
+        } finally {
+          _isGeneratingSubtitles.value = false
+          status(0f, "")
+        }
+      }
+  }
+
   private fun currentVideoUriForSubtitleGeneration(): Uri? {
     val media = host?.currentMediaLookupHint()?.takeIf { it.isNotBlank() } ?: return null
     return if (media.startsWith("/")) File(media).toUri() else Uri.parse(media)
@@ -5993,6 +6126,11 @@ class PlayerViewModel(
   private var subtitleSearchJob: Job? = null
 
   fun searchOnlineSubtitles(query: String) {
+    val adultCode = AdultVideoCode.find(query.ifBlank { currentMediaTitle })
+    if (adultCode != null) {
+      searchAdultSubtitles(adultCode)
+      return
+    }
     val queryInfo = MediaInfoParser.parse(query)
     val fileInfo = MediaInfoParser.parse(currentMediaTitle)
     val searchTitle = queryInfo.title.ifBlank { query.trim() }.ifBlank { fileInfo.title }
@@ -6026,6 +6164,27 @@ class PlayerViewModel(
       includeWyzie = includeWyzie,
       includeSubtitleHub = includeSubtitleHub,
     )
+  }
+
+  private fun searchAdultSubtitles(code: String) {
+    subtitleSearchJob?.cancel()
+    _mediaSearchResults.value = emptyList()
+    _onlineSubtitleSearchResults.value = emptyList()
+    subtitleSearchJob =
+      viewModelScope.launch {
+        _isSearchingSub.value = true
+        try {
+          _onlineSubtitleSearchResults.value =
+            AdultSubtitleFinder(vietsubHttp)
+              .search(code, isCode = true)
+              .sortedWith(compareByDescending<OnlineSubtitle> { AdultSubtitleFinder.isVietnamese(it) }.thenByDescending { it.downloadCount ?: 0 })
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+          throw cancellation
+        } catch (error: Exception) {
+          showProviderStatusToast("Search failed: ${error.message}")
+        }
+        _isSearchingSub.value = false
+      }
   }
 
   fun searchSubtitles(

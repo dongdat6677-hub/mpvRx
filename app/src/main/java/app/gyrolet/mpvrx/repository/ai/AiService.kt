@@ -12,14 +12,22 @@ package app.gyrolet.mpvrx.repository.ai
 import android.content.Context
 import app.gyrolet.mpvrx.preferences.AiPreferences
 import app.gyrolet.mpvrx.preferences.AiProvider
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.Cue
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.CueTranslator
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.GoogleLineEngine
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.LineEngine
+import app.gyrolet.mpvrx.repository.subtitle.vietsub.SubtitleDocument
 import app.gyrolet.mpvrx.utils.logging.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.OkHttpClient
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -35,6 +43,7 @@ class AiService(
   private val togetherClient: AiClient,
   private val customOpenAiClient: AiClient,
   private val json: Json,
+  private val okHttpClient: OkHttpClient,
 ) {
   companion object {
     private const val TAG = "AiService"
@@ -231,7 +240,7 @@ class AiService(
     when (task) {
       AiTask.RENAME -> AiGenerationOptions(maxTokens = 1024, temperature = 0.1)
       AiTask.SUBTITLE_FORMAT -> AiGenerationOptions(maxTokens = 1024, temperature = 0.1)
-      AiTask.TRANSLATE -> AiGenerationOptions(maxTokens = 2048, temperature = 0.2)
+      AiTask.TRANSLATE -> AiGenerationOptions(maxTokens = 4096, temperature = 0.2)
     }
 
   suspend fun renameWithAi(
@@ -353,6 +362,13 @@ class AiService(
         val fmt = subtitleFormat?.lowercase(Locale.ROOT)
         val normalizedContent = content.replace("\r\n", "\n").replace("\r", "\n")
 
+        if (fmt == "srt" || fmt == "vtt") {
+          val cues = SubtitleDocument.parse(normalizedContent)
+          if (cues.isNotEmpty()) {
+            return@withContext translateCues(cues, normalizedContent, targetLanguage, fmt, onProgress)
+          }
+        }
+
         // ASS/SSA: header must be preserved verbatim; only Dialogue: lines translated
         if (fmt == "ass" || fmt == "ssa") {
           return@withContext translateAssContent(normalizedContent, targetLanguage, onProgress)
@@ -432,6 +448,83 @@ class AiService(
         Log.e(TAG, "Subtitle translation failed", e)
         Result.failure(e)
       }
+    }
+
+  /**
+   * SRT/VTT: only numbered text lines are sent to the model and every line is checked on return.
+   * Lines the model skips or refuses are filled in by the keyless web translator, so the
+   * result never stops part way.
+   */
+  private suspend fun translateCues(
+    cues: List<Cue>,
+    content: String,
+    targetLanguage: String,
+    format: String,
+    onProgress: (SubtitleTranslationProgress) -> Unit,
+  ): Result<String> {
+    val cacheFile = translationCacheFile(translationCacheKey(content, targetLanguage, "$format-lines"))
+    val serializer = MapSerializer(String.serializer(), String.serializer())
+    val done =
+      runCatching { json.decodeFromString(serializer, cacheFile.readText()) }
+        .getOrDefault(emptyMap())
+        .toMutableMap()
+    val resuming = done.isNotEmpty()
+
+    val report =
+      CueTranslator.translate(
+        cues = cues,
+        engine = aiLineEngine(targetLanguage),
+        fallback = webLanguageCode(targetLanguage)?.let { GoogleLineEngine(okHttpClient, it) },
+        translated = done,
+        onProgress = { completed, total ->
+          runCatching { cacheFile.writeText(json.encodeToString(serializer, done)) }
+          onProgress(SubtitleTranslationProgress(completed.toFloat() / total, completed, total, resuming))
+        },
+      )
+
+    if (report.untranslated > cues.size / 10) {
+      return Result.failure(
+        IllegalStateException("${report.untranslated}/${cues.size} lines could not be translated; try again to resume"),
+      )
+    }
+    cacheFile.delete()
+    return Result.success(
+      if (format == "vtt") SubtitleDocument.toVtt(report.cues) else SubtitleDocument.toSrt(report.cues),
+    )
+  }
+
+  private fun aiLineEngine(targetLanguage: String): LineEngine =
+    LineEngine { lines ->
+      val input = lines.withIndex().joinToString("\n") { (index, line) -> "[$index] $line" }
+      val instruction =
+        "TARGET LANGUAGE: $targetLanguage\n" +
+          "These are subtitle lines. Return exactly one line per input line, keeping its [n] marker, " +
+          "with no other text."
+      val answer = generateWithAi(input, AiTask.TRANSLATE, instruction).getOrNull() ?: return@LineEngine null
+      val marker = Regex("^\\s*\\[(\\d+)]\\s*(.+?)\\s*$")
+      val found =
+        AiOutputSanitizer
+          .splitReasoning(answer)
+          .finalText
+          .lineSequence()
+          .mapNotNull { marker.matchEntire(it) }
+          .associate { it.groupValues[1].toInt() to it.groupValues[2] }
+      when {
+        found.isEmpty() -> null
+        lines.indices.all(found::containsKey) -> lines.indices.map { found.getValue(it) }
+        else -> emptyList() // incomplete: the caller retries in smaller blocks
+      }
+    }
+
+  private fun webLanguageCode(language: String): String? =
+    when (language) {
+      "Chinese (Simplified)" -> "zh-CN"
+      "Chinese (Traditional)" -> "zh-TW"
+      else ->
+        Locale
+          .getISOLanguages()
+          .firstOrNull { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH).equals(language, ignoreCase = true) }
+          ?: language.takeIf { it.length == 2 }
     }
 
   /**

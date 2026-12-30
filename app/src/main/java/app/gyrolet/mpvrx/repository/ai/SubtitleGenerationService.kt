@@ -15,6 +15,7 @@ import app.gyrolet.mpvrx.preferences.AiPreferences
 import app.gyrolet.mpvrx.preferences.AiProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -23,6 +24,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 
 data class SubtitleGenerationProgress(
@@ -57,9 +59,12 @@ class SubtitleGenerationService(
   private val json: Json,
 ) {
   companion object {
-    private const val CHUNK_DURATION_MS = 15_000L
-    private const val CHUNK_OVERLAP_MS = 5_000L
+    // Longer chunks mean a third as many requests, which keeps a full film within free API limits.
+    private const val CHUNK_DURATION_MS = 30_000L
+    private const val CHUNK_OVERLAP_MS = 3_000L
     private const val CHUNK_STEP_MS = CHUNK_DURATION_MS - CHUNK_OVERLAP_MS
+    private const val MAX_RETRIES = 8
+    private const val MAX_WAIT_SECONDS = 900L
   }
 
   private val audioExtractor = RealtimeAudioChunkExtractor(context)
@@ -79,10 +84,12 @@ class SubtitleGenerationService(
             if (it == "vtt") "vtt" else "srt"
           }
         val totalChunks = ((videoDurationMs + CHUNK_STEP_MS - 1) / CHUNK_STEP_MS).toInt()
-        val allSegments = mutableListOf<SpeechSegment>()
-        var previousEndMs = 0L
+        // Finished chunks are kept, so a film interrupted by a limit or a lost connection resumes.
+        val partFile = partFile(mediaInput, videoDurationMs, language)
+        val (firstChunk, allSegments) = loadPart(partFile)
+        var previousEndMs = allSegments.lastOrNull()?.endMs ?: 0L
 
-        for (chunkIndex in 0 until totalChunks) {
+        for (chunkIndex in firstChunk until totalChunks) {
           currentCoroutineContext().ensureActive()
 
           val chunkStartMs = chunkIndex * CHUNK_STEP_MS
@@ -108,7 +115,9 @@ class SubtitleGenerationService(
             )
 
             val transcript =
-              transcribe(audioChunk, language).getOrElse { error ->
+              transcribeWithRetry(audioChunk, language) { waitSeconds ->
+                onProgress(SubtitleGenerationProgress(transcribeProgress, "API limit, waiting ${waitSeconds}s"))
+              }.getOrElse { error ->
                 throw IllegalStateException(
                   "Transcription failed for chunk ${chunkIndex + 1}/$totalChunks: ${error.message}",
                   error,
@@ -141,15 +150,14 @@ class SubtitleGenerationService(
           } finally {
             audioChunk.delete()
           }
+          savePart(partFile, chunkIndex + 1, allSegments)
         }
 
         currentCoroutineContext().ensureActive()
         onProgress(SubtitleGenerationProgress(0.9f, "Writing subtitle"))
 
-        val segments =
-          allSegments.ifEmpty {
-            createHeuristicSegments("")
-          }
+        check(allSegments.isNotEmpty()) { "No speech was recognised in this video" }
+        val segments = allSegments
         val content =
           if (normalizedFormat == "vtt") {
             toVtt(segments)
@@ -157,10 +165,72 @@ class SubtitleGenerationService(
             toSrt(segments)
           }
 
+        partFile.delete()
         onProgress(SubtitleGenerationProgress(1f, "Subtitle ready"))
         GeneratedSubtitle(content = content, extension = normalizedFormat)
       }
     }
+
+  /** Waits out rate limits and short outages instead of throwing away the whole film. */
+  private suspend fun transcribeWithRetry(
+    audioFile: File,
+    language: String?,
+    onWait: (Long) -> Unit,
+  ): Result<SpeechTranscript> {
+    var attempt = 0
+    while (true) {
+      currentCoroutineContext().ensureActive()
+      val result = transcribe(audioFile, language)
+      val error = result.exceptionOrNull() ?: return result
+      val message = error.message.orEmpty()
+      val temporary = error is java.io.IOException || Regex("HTTP (429|5\\d\\d)").containsMatchIn(message)
+      if (!temporary || ++attempt > MAX_RETRIES) return result
+      val asked =
+        Regex("try again in (?:(\\d+)h)?(?:(\\d+)m)?(?:([\\d.]+)s)?").find(message)?.let { match ->
+          val (hours, minutes, seconds) = match.destructured
+          (hours.toLongOrNull() ?: 0L) * 3_600 + (minutes.toLongOrNull() ?: 0L) * 60 +
+            (seconds.toDoubleOrNull()?.toLong() ?: 0L)
+        }
+      val waitSeconds = ((asked?.takeIf { it > 0 } ?: (10L * attempt)) + 1).coerceAtMost(MAX_WAIT_SECONDS)
+      onWait(waitSeconds)
+      delay(waitSeconds * 1_000)
+    }
+  }
+
+  private fun partFile(
+    input: RealtimeMediaInput,
+    durationMs: Long,
+    language: String?,
+  ): File {
+    // Query strings of stream links change on every visit, so only the path identifies the video.
+    val key = "${input.source.substringBefore('?')}|$durationMs|${language.orEmpty()}"
+    val name = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+    return File(context.cacheDir, "stt_parts").also { it.mkdirs() }.resolve(name)
+  }
+
+  private fun loadPart(file: File): Pair<Int, MutableList<SpeechSegment>> =
+    runCatching {
+      val lines = file.readLines()
+      val segments =
+        lines.drop(1).map { line ->
+          val (start, end, text) = line.split('\t', limit = 3)
+          SpeechSegment(start.toLong(), end.toLong(), text)
+        }
+      lines.first().toInt() to segments.toMutableList()
+    }.getOrDefault(0 to mutableListOf())
+
+  private fun savePart(
+    file: File,
+    nextChunk: Int,
+    segments: List<SpeechSegment>,
+  ) {
+    runCatching {
+      file.writeText(
+        "$nextChunk\n" +
+          segments.joinToString("\n") { "${it.startMs}\t${it.endMs}\t${it.text.replace(Regex("[\\t\\n\\r]+"), " ")}" },
+      )
+    }
+  }
 
   private suspend fun transcribe(
     audioFile: File,
@@ -268,19 +338,6 @@ class SubtitleGenerationService(
         }
       }
     }
-
-  private fun createHeuristicSegments(text: String): List<SpeechSegment> {
-    val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
-    if (words.isEmpty()) return emptyList()
-    return words.chunked(9).mapIndexed { index, chunk ->
-      val start = index * 3500L
-      SpeechSegment(
-        startMs = start,
-        endMs = start + 3200L,
-        text = chunk.joinToString(" "),
-      )
-    }
-  }
 
   private fun deduplicateSegments(segments: MutableList<SpeechSegment>) {
     var i = 0

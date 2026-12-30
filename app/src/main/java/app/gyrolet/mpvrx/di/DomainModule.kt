@@ -102,6 +102,7 @@ val domainModule =
         get<AiClient>(named("together")),
         get<AiClient>(named("custom_openai")),
         get<Json>(),
+        get<OkHttpClient>(),
       )
     }
     single {

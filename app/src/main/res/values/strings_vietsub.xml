@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fork-only strings live here so upstream syncs never touch them. -->
+<resources>
+  <string name="vietsub_action">Phụ đề Việt tự động (JAV / 18+)</string>
+  <string name="vietsub_cancel">Huỷ tạo phụ đề Việt</string>
+  <string name="vietsub_searching">Đang tìm phụ đề: %1$s</string>
+  <string name="vietsub_downloading">Đang tải và kiểm tra phụ đề</string>
+  <string name="vietsub_translating">Đang dịch sang tiếng Việt %1$d/%2$d</string>
+  <string name="vietsub_generating">Không có phụ đề trên mạng, đang tạo từ âm thanh</string>
+  <string name="vietsub_found">Đã thêm phụ đề tiếng Việt</string>
+  <string name="vietsub_translated">Đã dịch phụ đề sang tiếng Việt</string>
+  <string name="vietsub_generated">Đã tạo phụ đề tiếng Việt từ âm thanh</string>
+  <string name="vietsub_cancelled">Đã huỷ</string>
+  <string name="vietsub_no_video">Không xác định được video đang phát</string>
+  <string name="vietsub_no_audio">Không lấy được âm thanh của video này để tạo phụ đề</string>
+  <string name="vietsub_translate_failed">Không dịch được, kiểm tra kết nối mạng</string>
+  <string name="vietsub_failed">Không tạo được phụ đề Việt: %1$s</string>
+</resources>

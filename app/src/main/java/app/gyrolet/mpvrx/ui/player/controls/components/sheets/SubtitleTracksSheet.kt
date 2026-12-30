@@ -95,6 +95,7 @@ fun SubtitlesSheet(
   onDismissRequest: () -> Unit,
   onTranslateSubtitle: (TrackNode, String) -> Unit,
   onGenerateSubtitle: () -> Unit,
+  onAutoVietsub: () -> Unit,
   onStartRealtimeSubtitle: (String) -> Unit,
   onStopRealtimeSubtitle: () -> Unit,
   onCancelTranslation: () -> Unit,
@@ -469,23 +470,30 @@ fun SubtitlesSheet(
     adjustments = {
       item(key = "subtitle_actions") {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing)) {
-          val actionCount = if (aiEnabled && realtimeSubsEnabled) 5 else 3
+          val actionCount = if (aiEnabled && realtimeSubsEnabled) 6 else 4
+          PlaybackActionRow(
+            Icons.RoundedFilled.Translate,
+            stringResource(if (isGeneratingSubtitles) R.string.vietsub_cancel else R.string.vietsub_action),
+            onAutoVietsub,
+            highlighted = true,
+            shape = connectedShape(0, actionCount, ConnectedLayout.Vertical),
+          )
           PlaybackActionRow(
             Icons.RoundedFilled.Search,
             stringResource(R.string.pref_subtitle_search_title),
             onOpenOnlineSearch,
-            shape = connectedShape(0, actionCount, ConnectedLayout.Vertical),
+            shape = connectedShape(1, actionCount, ConnectedLayout.Vertical),
           )
-          PlaybackActionRow(Icons.RoundedFilled.Add, stringResource(R.string.player_sheets_add_ext_sub), onAddSubtitle, shape = connectedShape(1, actionCount, ConnectedLayout.Vertical))
+          PlaybackActionRow(Icons.RoundedFilled.Add, stringResource(R.string.player_sheets_add_ext_sub), onAddSubtitle, shape = connectedShape(2, actionCount, ConnectedLayout.Vertical))
           PlaybackActionRow(
             Icons.RoundedFilled.Palette,
             stringResource(R.string.player_sheets_subtitles_settings_title),
             onOpenSubtitleSettings,
-            shape = connectedShape(2, actionCount, ConnectedLayout.Vertical),
+            shape = connectedShape(3, actionCount, ConnectedLayout.Vertical),
           )
           if (aiEnabled && realtimeSubsEnabled) {
             PlaybackActionRow(
-              shape = connectedShape(3, actionCount, ConnectedLayout.Vertical),
+              shape = connectedShape(4, actionCount, ConnectedLayout.Vertical),
               icon = if (isRealtimeSubsActive) Icons.RoundedFilled.Close else Icons.RoundedFilled.Translate,
               label = stringResource(R.string.pref_stt_title),
               onClick = {
@@ -501,7 +509,7 @@ fun SubtitlesSheet(
               },
             )
             PlaybackActionRow(
-              shape = connectedShape(4, actionCount, ConnectedLayout.Vertical),
+              shape = connectedShape(5, actionCount, ConnectedLayout.Vertical),
               icon = Icons.RoundedFilled.Subtitles,
               label = stringResource(R.string.ui_include_auto_generated_subtitles),
               onClick = onGenerateSubtitle,
@@ -548,7 +556,7 @@ fun SubtitlesSheet(
         }
       }
 
-      if (aiEnabled && isGeneratingSubtitles) {
+      if (isGeneratingSubtitles) {
         item(key = "subtitle_generation_progress") {
           androidx.compose.foundation.layout.Column(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),

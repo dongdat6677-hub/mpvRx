@@ -381,6 +381,7 @@ private fun PlayerSheetContent(
         onDismissRequest = onDismissRequest,
         onTranslateSubtitle = { track, lang -> viewModel.translateSubtitle(track, lang) },
         onGenerateSubtitle = { viewModel.generateSubtitles("", "") },
+        onAutoVietsub = viewModel::autoVietsub,
         onStartRealtimeSubtitle = viewModel::startRealtimeSubtitles,
         onStopRealtimeSubtitle = { viewModel.stopRealtimeSubtitles() },
         onCancelTranslation = { viewModel.cancelTranslation() },
