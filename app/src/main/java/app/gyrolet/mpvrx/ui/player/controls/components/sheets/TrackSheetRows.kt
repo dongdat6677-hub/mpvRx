@@ -12,7 +12,9 @@ package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -88,6 +91,39 @@ internal fun playerSheetSelectionColor(
   return playerGlassContainerColor(color, selected = selected, frosted = false)
 }
 
+@Composable
+private fun playerSheetOutlineColor(
+  selected: Boolean,
+  frosted: Boolean = LocalPlayerGlassSurfaceActive.current,
+): Color? =
+  if (LocalOverlayStyle.current || frosted) {
+    MaterialTheme.colorScheme.onSurface.copy(alpha = if (selected) 0.24f else 0.14f)
+  } else {
+    null
+  }
+
+/** One neutral outline per row, following the same connected corners as its fill. */
+@Composable
+internal fun playerSheetBorder(
+  selected: Boolean,
+  frosted: Boolean = LocalPlayerGlassSurfaceActive.current,
+): BorderStroke? = playerSheetOutlineColor(selected, frosted)?.let { BorderStroke(1.dp, it) }
+
+@Composable
+internal fun Modifier.playerSheetOutline(
+  shape: Shape,
+  selected: Boolean,
+  frosted: Boolean = LocalPlayerGlassSurfaceActive.current,
+): Modifier {
+  val border = playerSheetBorder(selected, frosted)
+  return if (border == null) this else this.border(border, shape)
+}
+
+@Composable
+internal fun playbackFilterChipBorder(selected: Boolean, enabled: Boolean = true): BorderStroke? =
+  (if (enabled) playerSheetBorder(selected) else null)
+    ?: FilterChipDefaults.filterChipBorder(enabled = enabled, selected = selected)
+
 /** Every player option gets its own animated Material 3 state surface. */
 @Composable
 internal fun animatedPlayerSheetSelectionColorState(
@@ -138,6 +174,7 @@ internal fun Modifier.animatedPlayerSheetBackground(
 ): Modifier {
   val colorState = animatedPlayerSheetSelectionColorState(selected, frosted, label)
   return this
+    .playerSheetOutline(shape, selected, frosted)
     .clip(shape)
     .drawBehind {
       drawRect(colorState.value)
@@ -211,6 +248,7 @@ internal fun PlaybackActionRow(
     enabled = enabled,
     shape = shape,
     color = if (highlighted) trackSurface(true) else playbackRowColor(),
+    border = playerSheetBorder(highlighted),
     contentColor = trackInk(highlighted).copy(alpha = if (enabled) 1f else 0.42f),
     modifier = Modifier.fillMaxWidth().tvFocusHighlight(shape, enabled = enabled),
   ) {
@@ -300,10 +338,10 @@ internal fun playbackSegmentColors() = with(MaterialTheme.colorScheme) {
   SegmentedButtonDefaults.colors(
     activeContainerColor = playerSheetSelectionColor(true),
     activeContentColor = trackInk(true),
-    activeBorderColor = onSurface.copy(alpha = 0.25f),
+    activeBorderColor = playerSheetOutlineColor(true) ?: onSurface.copy(alpha = 0.25f),
     inactiveContainerColor = playerSheetSelectionColor(false),
     inactiveContentColor = onSurface,
-    inactiveBorderColor = onSurface.copy(alpha = 0.12f),
+    inactiveBorderColor = playerSheetOutlineColor(false) ?: onSurface.copy(alpha = 0.12f),
   )
 }
 
@@ -382,6 +420,7 @@ internal fun PlayerConnectedOption(
       .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
     shape = shape,
     color = color,
+    border = playerSheetBorder(selected && enabled),
     contentColor = ink.copy(alpha = if (enabled) 1f else 0.48f),
   ) {
     Row(
