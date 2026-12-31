@@ -29,7 +29,7 @@ import app.gyrolet.mpvrx.repository.subtitle.vietsub.CueTranslator
 import app.gyrolet.mpvrx.repository.subtitle.vietsub.GoogleLineEngine
 import app.gyrolet.mpvrx.repository.subtitle.vietsub.SubtitleDocument
 import app.gyrolet.mpvrx.ui.icons.Icons
-import app.gyrolet.mpvrx.ui.player.controls.components.PlaybackActionRow
+import app.gyrolet.mpvrx.ui.player.controls.components.sheets.PlaybackActionRow
 import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.MediaInfoParser
 import kotlinx.coroutines.CancellationException
