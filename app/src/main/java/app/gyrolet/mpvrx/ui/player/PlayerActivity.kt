@@ -126,6 +126,7 @@ import app.gyrolet.mpvrx.ui.theme.MpvrxTheme
 import app.gyrolet.mpvrx.ui.torrent.torrentSelectionActivityClass
 import app.gyrolet.mpvrx.ui.tv.startForResultOrToast
 import app.gyrolet.mpvrx.utils.device.DeviceFormFactor
+import app.gyrolet.mpvrx.utils.device.HyperOsDotHandle
 import app.gyrolet.mpvrx.utils.enableEdgeToEdgeCompat
 import app.gyrolet.mpvrx.utils.device.VulkanCapabilities
 import app.gyrolet.mpvrx.utils.device.appUiScaleOverrideConfiguration
@@ -219,7 +220,7 @@ private object PlayerMonotonicFrameClock : MonotonicFrameClock {
  * @see MediaPlaybackService for background playback functionality
  */
 @Suppress("TooManyFunctions", "LargeClass")
-class PlayerActivity :
+open class PlayerActivity :
   AppCompatActivity(),
   PlayerHost {
   // ==================== ViewModels and Bindings ====================
@@ -723,6 +724,9 @@ class PlayerActivity :
     val initialLightBars = initialAudio && !isAppDarkMode()
     applyEdgeToEdge(isDarkBars = !initialLightBars, isAudio = initialAudio)
     super.onCreate(savedInstanceState)
+    if (HyperOsDotHandle.redirectIfNeeded(this)) {
+      return
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
       applyLegacySystemBars(
         showStatus = initialAudio,
@@ -1880,20 +1884,6 @@ class PlayerActivity :
    * playing video to the new renderer instead of waiting for the core to be recreated.
    */
   private fun setupLiveRendererSwitch() {
-    lifecycleScope.launch {
-      PlaybackSession.decoderAvailability
-        .map { it.embedFallback }
-        .distinctUntilChanged()
-        .drop(1)
-        .collect {
-          if (!canIssueMpvCommands()) return@collect
-          player.applyAnime4KShaders()
-          viewModel.refreshHdrScreenOutputForCurrentVideo()
-          PlaybackSession.applyDolbyVisionProfile7()
-          viewModel.motionInterpolation.refresh()
-          applyVideoTransform()
-        }
-    }
     if (!FongMiMpv.isBuildSupported) return
     lifecycleScope.launch {
       combine(
@@ -5104,11 +5094,18 @@ class PlayerActivity :
   private fun shouldForceCurrentMediaTitle(): Boolean =
     getPlaylistItemByIndex(playlistIndex)?.fileName?.isNotBlank() == true ||
       getExplicitIntentTitle() != null ||
-      (!isCurrentStreamM3U() && !HttpUtils.shouldPreferResolvedMediaTitle(extractUriFromIntent(intent), fileName))
+      (!isCurrentStreamM3U() && !HttpUtils.shouldPreferResolvedMediaTitle(currentSourceUri(), fileName))
+
+  private fun currentSourceUri(): Uri? =
+    playlist.getOrNull(playlistIndex) ?: extractUriFromIntent(intent)
 
   private fun getExplicitIntentTitle(): String? =
-    intent.getStringExtra("title")?.takeIf { !HttpUtils.isLikelyJunkTitle(it) }
-      ?: intent.getStringExtra("filename")?.takeIf { !HttpUtils.isLikelyJunkTitle(it) }
+    intentTitleForPlaybackSource(
+      launchSource = extractUriFromIntent(intent)?.toString(),
+      currentSource = currentSourceUri()?.toString(),
+      title = intent.getStringExtra("title"),
+      filename = intent.getStringExtra("filename"),
+    )
 
   /**
    * Plays a playlist item by index.
@@ -6300,7 +6297,7 @@ class PlayerActivity :
       val sessionManualSubtitles = captureSessionManualSubtitleSelection(saveIdentifier)
       PlaybackStateSnapshot(
         mediaIdentifier = saveIdentifier,
-        mediaTitle = mediaTitle,
+        mediaTitle = item.title?.takeIf { it.isNotBlank() } ?: mediaTitle,
         currentPosition = position.toInt(),
         duration = duration.toInt(),
         reachedEnd = reachedEnd,
@@ -6713,7 +6710,7 @@ class PlayerActivity :
       val resolvedExplicitTitle =
         getPlaylistItemByIndex(playlistIndex)?.fileName?.takeIf { it.isNotBlank() }
           ?: networkPlaylistTitles.getOrNull(playlistIndex)?.takeIf { it.isNotBlank() }
-          ?: intent.getStringExtra("title")
+          ?: getExplicitIntentTitle()
           ?: intent.getStringExtra("torrent_media_title")
 
       val resolvedFileName =
@@ -9024,24 +9021,30 @@ class PlayerActivity :
    * Play the next video in the playlist
    */
   override fun playNextQueueItem() {
-    if (!PlaybackSession.hasNext() || !beginMediaRequest()) return
-    PlaybackSession.selectNext() ?: return
-    syncPlaylistFromSession()
-    loadPlaylistItemInternal(
-      index = PlaybackSession.queue.value.currentIndex,
-      requestAlreadyStarted = true,
-    )
+    stepPlaylist(forward = true)
   }
 
-  /**
-   * Play the previous video in the playlist
-   */
+  /** Play the previous video in the playlist. */
   override fun playPreviousQueueItem() {
-    if (!PlaybackSession.hasPrevious() || !beginMediaRequest()) return
-    PlaybackSession.selectPrevious() ?: return
+    stepPlaylist(forward = false)
+  }
+
+  private fun stepPlaylist(forward: Boolean) {
+    val hasTarget = if (forward) PlaybackSession.hasNext() else PlaybackSession.hasPrevious()
+    if (!hasTarget || !beginMediaRequest()) return
+
+    // Publishing the next item can update Activity fields through the queue collector immediately.
+    // Capture the outgoing file while its title, position and Jellyfin session still agree.
+    if (fileName.isNotBlank()) {
+      saveVideoPlaybackState(fileName)
+      reportJellyfinStop()
+    }
+    val item = if (forward) PlaybackSession.selectNext() else PlaybackSession.selectPrevious()
+    if (item == null) return
     syncPlaylistFromSession()
     loadPlaylistItemInternal(
       index = PlaybackSession.queue.value.currentIndex,
+      saveCurrentPlaybackState = false,
       requestAlreadyStarted = true,
     )
   }
@@ -9284,7 +9287,7 @@ class PlayerActivity :
 
     getExplicitIntentTitle()?.let { return it }
 
-    if (HttpUtils.shouldPreferResolvedMediaTitle(extractUriFromIntent(intent), fileName)) {
+    if (HttpUtils.shouldPreferResolvedMediaTitle(currentSourceUri(), fileName)) {
       PlaybackSession
         .getPropertyString("media-title")
         ?.takeIf { !HttpUtils.isLikelyJunkTitle(it) }
@@ -9306,18 +9309,7 @@ class PlayerActivity :
    * Checks both the intent URI and the current playlist item if playing from a playlist.
    */
   private fun isCurrentStreamM3U(): Boolean {
-    // First check the intent URI
-    val uri = extractUriFromIntent(intent)
-    if (uri != null && isUriM3U(uri)) {
-      return true
-    }
-
-    // Also check the current playlist item if playing from a playlist
-    if (playlist.isNotEmpty() && playlistIndex >= 0 && playlistIndex < playlist.size) {
-      return isUriM3U(playlist[playlistIndex])
-    }
-
-    return false
+    return currentSourceUri()?.let(::isUriM3U) == true
   }
 
   /**
