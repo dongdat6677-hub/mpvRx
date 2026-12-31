@@ -37,7 +37,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -110,8 +109,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -332,7 +333,8 @@ fun LyricsView(
         ) { onTap?.invoke() },
     color = Color.Transparent,
   ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+      Box(modifier = Modifier.fillMaxSize()) {
       // Lyrics run edge to edge so they fill the sections the source chips and the
       // action footer used to reserve; those controls float above the text instead.
       Box(
@@ -968,7 +970,7 @@ fun LyricsView(
           Spacer(modifier = Modifier.height(4.dp))
         }
 
-        if (hasEmbedded) {
+        if (hasEmbedded && state.originalLyrics?.generatedOffline != true) {
           val glassEnabled = liquidGlassActive() && LocalKyantPlayerBackdrop.current != null
           val isEmbeddedSelected =
             state.selectedSource == LyricsSourceType.EMBEDDED || state.selectedSource == LyricsSourceType.LOCAL
@@ -998,6 +1000,16 @@ fun LyricsView(
               val inactiveTextColor = MaterialTheme.colorScheme.onSurfaceVariant
               val onlineLabel = stringResource(R.string.lyrics_source_online)
               val segmentNames = remember(embeddedLabel, onlineLabel) { listOf(embeddedLabel, onlineLabel) }
+              val segmentLabelStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+              val textMeasurer = rememberTextMeasurer()
+              val switcherWidth =
+                remember(embeddedLabel, onlineLabel, segmentLabelStyle, density) {
+                  val embeddedWidthPx = textMeasurer.measure(embeddedLabel, segmentLabelStyle, maxLines = 1, softWrap = false).size.width
+                  val onlineWidthPx = textMeasurer.measure(onlineLabel, segmentLabelStyle, maxLines = 1, softWrap = false).size.width
+                  val maxLabelDp = with(density) { maxOf(embeddedWidthPx, onlineWidthPx).toDp() }
+                  val tabWidthDp = maxLabelDp + 28.dp
+                  maxOf(208.dp, tabWidthDp * 2 + 8.dp)
+                }
               val pixelsPerDp = density.density
               val selectSegment: (Int) -> Unit = { index ->
                 if (index != currentSelectedSegment) {
@@ -1046,7 +1058,7 @@ fun LyricsView(
                         Modifier
                           .weight(1f)
                           .fillMaxHeight()
-                          .padding(horizontal = 12.dp)
+                          .padding(horizontal = 8.dp)
                           .graphicsLayer {
                             val contentScale = if (active) motion.frame.contentScale else 1f
                             scaleX = contentScale
@@ -1056,8 +1068,11 @@ fun LyricsView(
                     ) {
                       Text(
                         text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        style = segmentLabelStyle,
                         color = if (active) activeTextColor else inactiveTextColor,
+                        textAlign = TextAlign.Center,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         maxLines = 1,
                       )
                     }
@@ -1068,8 +1083,8 @@ fun LyricsView(
               Box(
                 modifier =
                   Modifier
-                    .widthIn(min = 208.dp)
-                    .width(IntrinsicSize.Max)
+                    .padding(horizontal = 24.dp)
+                    .width(switcherWidth)
                     .height(38.dp)
                     .onSizeChanged { motion.resize(it.width / pixelsPerDp, it.height / pixelsPerDp) }
                     .then(
@@ -1129,38 +1144,40 @@ fun LyricsView(
                       drawNavigationJellyGlow(motion.frame, accentColor)
                     },
               ) {
-                Box(
-                  Modifier.matchParentSize().graphicsLayer(navigationMotionLayer).drawWithContent {
-                    clipPath(navigationJellyPath(motion.frame, 2), ClipOp.Difference) {
-                      this@drawWithContent.drawContent()
+                Box(Modifier.matchParentSize().graphicsLayer(navigationMotionLayer)) {
+                  Box(
+                    Modifier.matchParentSize().drawWithContent {
+                      clipPath(navigationJellyPath(motion.frame, 2), ClipOp.Difference) {
+                        this@drawWithContent.drawContent()
+                      }
+                    },
+                  ) { segmentLabels(false) }
+                  Box(
+                    Modifier.matchParentSize().drawWithContent {
+                      val pillPath = navigationJellyPath(motion.frame, 2)
+                      drawPath(pillPath, selectedPillColor)
+                      clipPath(pillPath) {
+                        drawNavigationJellyGlow(motion.frame, accentColor)
+                        this@drawWithContent.drawContent()
+                      }
+                    },
+                  ) { segmentLabels(true) }
+                  Row(Modifier.matchParentSize().padding(horizontal = 4.dp).selectableGroup()) {
+                    segmentNames.forEachIndexed { index, label ->
+                      Box(
+                        Modifier
+                          .weight(1f)
+                          .fillMaxHeight()
+                          .clip(CircleShape)
+                          .selectable(
+                            selected = selectedSegment == index,
+                            role = Role.Tab,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                          ) { selectSegment(index) }
+                          .semantics { contentDescription = label },
+                      )
                     }
-                  },
-                ) { segmentLabels(false) }
-                Box(
-                  Modifier.matchParentSize().graphicsLayer(navigationMotionLayer).drawWithContent {
-                    val pillPath = navigationJellyPath(motion.frame, 2)
-                    drawPath(pillPath, selectedPillColor)
-                    clipPath(pillPath) {
-                      drawNavigationJellyGlow(motion.frame, accentColor)
-                      this@drawWithContent.drawContent()
-                    }
-                  },
-                ) { segmentLabels(true) }
-                Row(Modifier.matchParentSize().padding(horizontal = 4.dp).selectableGroup()) {
-                  segmentNames.forEachIndexed { index, label ->
-                    Box(
-                      Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .selectable(
-                          selected = selectedSegment == index,
-                          role = Role.Tab,
-                          interactionSource = remember { MutableInteractionSource() },
-                          indication = null,
-                        ) { selectSegment(index) }
-                        .semantics { contentDescription = label },
-                    )
                   }
                 }
               }
@@ -1291,6 +1308,8 @@ fun LyricsView(
                       selected = state.isTranslationActive,
                     )
                   if (glassEnabled) {
+                    val latestTranslateShape by rememberUpdatedState(translateShape)
+                    val translateShapeProvider = remember { { latestTranslateShape } }
                     Box(
                       modifier =
                         Modifier
@@ -1308,6 +1327,7 @@ fun LyricsView(
                                 enabled = !state.isLoading,
                               ),
                             glowStrength = if (!state.isLoading) 1f else 0.45f,
+                            shapeProvider = translateShapeProvider,
                           ).clip(translateShape)
                           .clickable(
                             interactionSource = translateInteraction,
@@ -1411,6 +1431,8 @@ fun LyricsView(
                       selected = isLyricsFullscreen,
                     )
                   if (glassEnabled) {
+                    val latestFullscreenShape by rememberUpdatedState(fullscreenShape)
+                    val fullscreenShapeProvider = remember { { latestFullscreenShape } }
                     Box(
                       modifier =
                         Modifier
@@ -1425,6 +1447,7 @@ fun LyricsView(
                                 selected = isLyricsFullscreen,
                                 pressed = fullscreenPressed,
                               ),
+                            shapeProvider = fullscreenShapeProvider,
                           ).clip(fullscreenShape)
                           .clickable(
                             interactionSource = fullscreenInteraction,
@@ -1637,17 +1660,23 @@ fun LyricsView(
                       RoundedCornerShape(12.dp)
                     }
                   if (glassEnabled) {
+                    val latestSyncShape by rememberUpdatedState(syncShape)
+                    val syncShapeProvider = remember { { latestSyncShape } }
                     Box(
                       modifier =
                         Modifier
                           .size(40.dp)
-                          .lyricsLiquidGlassSurface(
+                          .appPressFeedback(
+                            syncInteraction,
+                            pressedScale = 0.95f,
+                          ).lyricsLiquidGlassSurface(
                             shape = syncShape,
                             tintColor =
                               liquidGlassTint(
                                 selected = state.syncOffsetMs != 0,
                                 pressed = syncPressed,
                               ),
+                            shapeProvider = syncShapeProvider,
                           ).clip(syncShape)
                           .clickable(
                             interactionSource = syncInteraction,
@@ -1706,7 +1735,7 @@ fun LyricsView(
 
       // Compact way back to the sung line, sitting on the same row as the
       // translate / timer controls, and hidden while the timer controls are open.
-      AnimatedVisibility(
+      androidx.compose.animation.AnimatedVisibility(
         visible =
           !followingActiveLine &&
             !isSyncExpanded &&
@@ -1726,6 +1755,7 @@ fun LyricsView(
             onClick = jumpToActiveLine,
           )
         }
+      }
       }
       }
     }
@@ -2440,6 +2470,7 @@ private fun Modifier.lyricsLiquidGlassSurface(
   tintColor: Color,
   shadowElevation: Dp = 6.dp,
   glowStrength: Float = 1f,
+  shapeProvider: (() -> androidx.compose.ui.graphics.Shape)? = null,
   layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
 ): Modifier =
   controlLiquidGlassSurface(
@@ -2447,5 +2478,6 @@ private fun Modifier.lyricsLiquidGlassSurface(
     tintColor = tintColor,
     shadowElevation = shadowElevation,
     glowStrength = glowStrength,
+    shapeProvider = shapeProvider,
     layerBlock = layerBlock,
   )

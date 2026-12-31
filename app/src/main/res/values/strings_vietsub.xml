@@ -15,4 +15,8 @@
   <string name="vietsub_no_audio">Không lấy được âm thanh của video này để tạo phụ đề</string>
   <string name="vietsub_translate_failed">Không dịch được, kiểm tra kết nối mạng</string>
   <string name="vietsub_failed">Không tạo được phụ đề Việt: %1$s</string>
+  <string name="vietsub_recognising">Đang nhận dạng giọng nói: %1$d giây</string>
+  <string name="vietsub_no_tinyasr">TinyASR không dùng được trên bản build hoặc máy này</string>
+  <string name="vietsub_local_only">Chỉ tạo được từ âm thanh với video đã lưu trong máy</string>
+  <string name="vietsub_need_pack">Hãy tải gói ngôn ngữ TinyASR (%1$s) trong Cài đặt → Speech &amp; AI</string>
 </resources>

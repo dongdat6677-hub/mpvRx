@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.view.Surface
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
@@ -222,13 +223,31 @@ object PlaybackSession : MPVLib.EventObserver {
       text: String,
     ) {
       AppLogging.recordMpvMessage(prefix, level, text)
+      if (RendererPictureRecoveryPolicy.audioVideoDesyncWarning(prefix, text)) {
+        val generation = fileGeneration ?: return
+        val surfaceToken = surfaceAttachmentToken
+        val warningAtMs = SystemClock.elapsedRealtime()
+        enqueue { recoverResumedEmbedVp9PictureLocked(generation, surfaceToken, warningAtMs) }
+        return
+      }
       val embedTerminal = DecoderAvailability.embedTerminalFailure(prefix, text)
       val mediaCodecStartupFailed = DecoderAvailability.isMediaCodecStartupFailure(prefix, text)
       val missingSurface = DecoderAvailability.isMissingSurface(prefix, text)
       if (embedTerminal || mediaCodecStartupFailed || missingSurface) {
         val generation = fileGeneration ?: return
         val surfaceToken = surfaceAttachmentToken
+        val vp9ProfileWarning = RendererPictureRecoveryPolicy.vp9MediaCodecProfileWarning(prefix, text)
+        val warningAtMs = SystemClock.elapsedRealtime()
         enqueue {
+          if (vp9ProfileWarning && desiredVideoOutput == MediaCodecEmbed.VO &&
+            requestedStartPositionSeconds > 0.0 && surfaceToken == surfaceAttachmentToken &&
+            _state.value.generation == generation &&
+            _state.value.playbackStartedAtMs.let { it == null || warningAtMs - it in 0L..5_000L }
+          ) {
+            vp9EmbedResumeEvidence = RendererPictureRecoveryPolicy.EmbedResumeEvidence(
+              generation, surfaceToken, pictureRecoveryRevision, warningAtMs,
+            )
+          }
           noteEmbedDecoderFailureLocked(generation, surfaceToken, mediaCodecStartupFailed, missingSurface, embedTerminal)
         }
         if (embedTerminal || missingSurface) return
@@ -528,6 +547,8 @@ object PlaybackSession : MPVLib.EventObserver {
   @Volatile private var surfaceAttachmentToken = 0L
   private var rendererOutputReady = false
   private var pictureRecoveryRevision = 0L
+  private var vp9EmbedResumeEvidence: RendererPictureRecoveryPolicy.EmbedResumeEvidence? = null
+  private var vp9EmbedResumeRecoveredGeneration = 0L
   private val surfaceCallbackHandler = Handler(Looper.getMainLooper())
   private val scriptQueueHandler = Handler(Looper.getMainLooper())
   private var activeNetworkStream: NetworkStreamRegistration? = null
@@ -590,6 +611,8 @@ object PlaybackSession : MPVLib.EventObserver {
   private var embedFallbackPreviousDolbyOutput: String? = null
   private var forcedGpuFailureHwdec: String? = null
   private var defaultUserAgent: String? = null
+  private var configuredMediaTitle: String? = null
+  private var appFileMediaTitle: String? = null
   private var pendingPositionRestoreGeneration = 0L
   private var pendingPositionRestoreOverride: Pair<Long, PlaybackPositionRestoreOverride>? = null
   private var shutdownPositionRestore: Pair<String, PlaybackPositionRestoreOverride>? = null
@@ -724,6 +747,9 @@ object PlaybackSession : MPVLib.EventObserver {
         MPVLib.setPropertyString("referrer", "")
         MPVLib.command("load-config-file", configPath)
         captureHttpDefaultsLocked()
+        if (appFileMediaTitle == null || MPVLib.getPropertyString("force-media-title") != appFileMediaTitle) {
+          configuredMediaTitle = MPVLib.getPropertyString("force-media-title")?.takeIf { it.isNotBlank() }
+        }
         true
       }.onFailure { error ->
         Log.e(TAG, "Failed to reload mpv.conf", error)
@@ -860,6 +886,8 @@ object PlaybackSession : MPVLib.EventObserver {
           // Preserve the effective default after mpv.conf has been parsed. Per-media request
           // headers may temporarily override it, but must not leak into the next item.
           captureHttpDefaultsLocked()
+          configuredMediaTitle = MPVLib.getPropertyString("force-media-title")?.takeIf { it.isNotBlank() }
+          appFileMediaTitle = null
           postInitOptions()
           MPVLib
             .getPropertyString("vo")
@@ -1496,6 +1524,8 @@ object PlaybackSession : MPVLib.EventObserver {
 
   private fun resetDecoderAvailabilityLocked() {
     decoderAvailabilityState.value = DecoderAvailability()
+    vp9EmbedResumeEvidence = null
+    vp9EmbedResumeRecoveredGeneration = 0L
     pendingEmbedFailure = null
     embedFailureEvidenceKey = null
     embedStartupFailed = false
@@ -1704,6 +1734,47 @@ object PlaybackSession : MPVLib.EventObserver {
         decoderAvailabilityState.value.forTrack(current.generation, id),
       ) { availability, mode -> availability.failedMode(mode) }
     }
+  }
+
+  /**
+   * Local VP9 resumed with MediaCodec Embed can display green reference blocks while audio
+   * advances. Do not react to the profile warning alone: healthy loads log it too. When the
+   * same file/surface reports A/V desync immediately afterwards, try a single exact keyframe
+   * re-decode at the current position, without switching decoder, VO or user preferences.
+   */
+  private fun recoverResumedEmbedVp9PictureLocked(
+    generation: Long,
+    surfaceToken: Long,
+    warningAtMs: Long,
+  ) {
+    val current = _state.value
+    val evidence = vp9EmbedResumeEvidence ?: return
+    if (vp9EmbedResumeRecoveredGeneration == generation ||
+      !evidence.matches(generation, surfaceToken, pictureRecoveryRevision, warningAtMs) ||
+      generation != current.generation || surfaceToken != surfaceAttachmentToken ||
+      current.activeGeneration != generation || loadedGeneration != generation ||
+      current.phase !in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND) ||
+      pendingPositionRestoreGeneration == generation ||
+      !rendererOutputReady || !current.surfaceAttached || detachedDecoderRestore != null ||
+      listOf("vo", "hwdec", "vid", "start").any(MpvConfigOverridePolicy::isOwnedByMpvConf)
+    ) return
+    if (!RendererPictureRecoveryPolicy.mayResyncResumedEmbedVp9(
+        codec = selectedVideoCodecLocked(),
+        local = isLocalLibrarySourceLocked(),
+        seekable = MPVLib.getPropertyBoolean("seekable") == true,
+        renderer = MPVLib.getPropertyString("current-vo"),
+        hwdec = MPVLib.getPropertyString("hwdec-current"),
+        resumedAt = requestedStartPositionSeconds,
+        configured = MPVLib.getPropertyBoolean("vo-configured") == true,
+      )
+    ) {
+      Log.d(TAG, "VP9 resume desync observed outside safe local MediaCodec Embed recovery conditions")
+      return
+    }
+    vp9EmbedResumeRecoveredGeneration = generation
+    vp9EmbedResumeEvidence = null
+    Log.i(TAG, "VP9 MediaCodec Embed resume reported A/V desync; requesting one picture resync")
+    resyncRebuiltVideoLocked("VP9 MediaCodec Embed resume desync")
   }
 
   /** Log signatures of a video decoder rejecting frames instead of decoding them (#1138). */
@@ -2576,6 +2647,25 @@ object PlaybackSession : MPVLib.EventObserver {
           "durationMs=${android.os.SystemClock.elapsedRealtime() - preparationStartedAt}",
         )
       }
+    // Background queue advances can precede the asynchronous URI metadata warm-up too.
+    // Only an unresolved descriptor-backed content item needs this single display-name query;
+    // resolve it before taking the native lock and preserve the queue entry's identity.
+    val loadItem =
+      if (resolved.uri.startsWith("fd://", ignoreCase = true) &&
+        playbackLoadTitle(item.title, null) == null &&
+        item.originalUri.startsWith("content://", ignoreCase = true)
+      ) {
+        val displayName =
+          MediaUriResolutionCache.get(item.originalUri)?.title?.takeIf { it.isNotBlank() }
+            ?: runCatching {
+              applicationContext?.contentResolver
+                ?.query(Uri.parse(item.originalUri), arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            }.getOrNull()
+        item.copy(title = playbackLoadTitle(item.title, displayName))
+      } else {
+        item
+      }
     val cueSheet = cueSheetFor(item)
     return try {
       var previous: NetworkStreamRegistration? = null
@@ -2585,7 +2675,7 @@ object PlaybackSession : MPVLib.EventObserver {
           val generation =
             load(
               playableUri = resolved.uri,
-              item = item,
+              item = loadItem,
               restoreSavedPosition = restoreSavedPosition,
               positionRestoreOverride = positionRestoreOverride,
               initialPositionSeconds = effectiveInitialPosition,
@@ -2792,6 +2882,7 @@ object PlaybackSession : MPVLib.EventObserver {
         )
       }
       clearFileScopedPropertiesLocked()
+      propString.emit("media-title", resolvedItem.title?.takeIf { it.isNotBlank() })
       // URL-specific headers are request metadata, not a global mpv preference. Always apply the
       // media UA, then restore the post-mpv.conf default for a headerless item. Both writes are
       // skipped when the value already matches what is applied, so a local file after another
@@ -2815,7 +2906,15 @@ object PlaybackSession : MPVLib.EventObserver {
         MPVLib.setPropertyString("http-header-fields", nextHttpHeaders)
         appliedHttpHeaderFields = nextHttpHeaders
       }
-      MPVLib.setPropertyString("force-media-title", "")
+      // The next content descriptor no longer contains the filename; bind its title to the
+      // same file-specific loadfile options, not a global option written by another generation.
+      appFileMediaTitle =
+        descriptorLoadTitle(
+          playableUri,
+          resolvedItem.title,
+          configuredMediaTitle,
+          MpvConfigOverridePolicy.isOwnedByMpvConf("force-media-title"),
+        )
       MPVLib.setPropertyString("user-data/mpvrx/original-path", smbPath ?: resolvedItem.originalUri)
 
       if (!rendererOutputReady) {
@@ -2839,6 +2938,7 @@ object PlaybackSession : MPVLib.EventObserver {
 
       val loadOptions =
         buildList {
+          appFileMediaTitle?.let { add("force-media-title=%${it.toByteArray(Charsets.UTF_8).size}%$it") }
           if (!continuesCrossfade) add("pause=yes")
           add(
             if (selectVideoForNewFile &&
@@ -3920,7 +4020,25 @@ object PlaybackSession : MPVLib.EventObserver {
       nextPaused
     }
 
+  /** Set a discovered display title only for the current loaded file, preserving user config. */
+  internal fun setFileMediaTitle(expectedGeneration: Long, title: String) {
+    if (title.isBlank() || MpvConfigOverridePolicy.isOwnedByMpvConf("force-media-title")) return
+    withCore(Unit) {
+      if (_state.value.generation != expectedGeneration || loadedGeneration != expectedGeneration) return@withCore
+      val currentTitle = MPVLib.getPropertyString("force-media-title")
+      if (!configuredMediaTitle.isNullOrBlank() ||
+        (!currentTitle.isNullOrBlank() && currentTitle != appFileMediaTitle)
+      ) return@withCore
+      if (currentTitle != title) MPVLib.setPropertyString("file-local-options/force-media-title", title)
+      appFileMediaTitle = title
+    }
+  }
+
   fun getPropertyString(property: String): String? {
+    if (property == "media-title" && !isFileMetadataReady()) {
+      val current = _state.value
+      return current.currentItem?.title?.takeIf { current.phase == PlaybackPhase.LOADING && it.isNotBlank() }
+    }
     val fileMetadata = isFileMetadataProperty(property)
     if (fileMetadata && !isFileMetadataReady()) return null
     cachedPropertyOnMain(propString, property)?.let { return it }
@@ -4324,6 +4442,7 @@ object PlaybackSession : MPVLib.EventObserver {
   }
 
   override fun eventProperty(property: String) {
+    if (property == "media-title" && !isFileMetadataReady()) return
     propBoolean.emit(property, null)
     propString.emit(property, null)
     if (property == "time-pos") cachedTimelinePositionSeconds = null
@@ -4385,6 +4504,8 @@ object PlaybackSession : MPVLib.EventObserver {
       // Core-owned command: never forward to an Activity, which could handle/clear it twice.
       return
     }
+    // libmpv can emit the descriptor's integer name, or the outgoing title, before FILE_LOADED.
+    if (property == "media-title" && !isFileMetadataReady()) return
     // A load may deliver outgoing tags before FILE_LOADED. The current file's observed
     // tags are explicitly refreshed there, including null for unavailable tags.
     if (!isFileMetadataProperty(property) || isFileMetadataReady()) {
@@ -4467,6 +4588,15 @@ object PlaybackSession : MPVLib.EventObserver {
             // Even if mpv coalesced or skipped a property notification, every subscribed tag
             // now reflects this file (including absent fields). No extra metadata/file probe.
             propString.refreshMatching(::isFileMetadataProperty) { MPVLib.getPropertyString(it) }
+            // Refresh explicitly because a suppressed during-load change may not notify again.
+            val loadedTitle = MPVLib.getPropertyString("media-title")?.takeIf { it.isNotBlank() }
+              ?: current.currentItem?.title
+            propString.emit("media-title", loadedTitle)
+            loadedTitle?.let { title ->
+              observerSnapshot().forEach { observer ->
+                val _ = runCatching { observer.eventProperty("media-title", title) }
+              }
+            }
             pendingEofSeekGeneration = null
             loadedPlaybackItem = current.currentItem
             applyAudioVolumeLimitLocked(loadedItemIsAudioOnlyLocked(current.currentItem))
@@ -4769,6 +4899,7 @@ object PlaybackSession : MPVLib.EventObserver {
     // A tag which is absent in the next file may never send another available-value event.
     // Keep the subscribed flows, but never carry a song's metadata into a different file.
     propString.clearMatching(::isFileMetadataProperty)
+    propString.emit("media-title", null)
     cachedTimelinePositionSeconds = null
     TIMELINE_PROPERTIES.forEach { property ->
       propInt.emit(property, null)

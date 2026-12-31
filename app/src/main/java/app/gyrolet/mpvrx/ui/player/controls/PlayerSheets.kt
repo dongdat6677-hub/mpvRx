@@ -338,21 +338,21 @@ private fun PlayerSheetContent(
       val translationStatus by viewModel.translationStatus.composeCollectAsState()
       val translatingTrackId by viewModel.translatingTrackId.composeCollectAsState()
       val translatingTrackName by viewModel.translatingTrackName.composeCollectAsState()
-      val isGeneratingSubtitles by viewModel.isGeneratingSubtitles.composeCollectAsState()
-      val subtitleGenerationProgress by viewModel.subtitleGenerationProgress.composeCollectAsState()
-      val subtitleGenerationStatus by viewModel.subtitleGenerationStatus.composeCollectAsState()
       val isRealtimeSubsActive by viewModel.isRealtimeSubsActive.composeCollectAsState()
-      val realtimeSubsProgress by viewModel.realtimeSubsProgress.composeCollectAsState()
-      val realtimeSubsStatus by viewModel.realtimeSubsStatus.composeCollectAsState()
+      val offlineProgress by viewModel.offlineProgress.composeCollectAsState()
       val aiPreferences = koinInject<app.gyrolet.mpvrx.preferences.AiPreferences>()
+      val master by aiPreferences.globalEnabled.collectAsState()
       val aiEnabled by aiPreferences.enabled.collectAsState()
-      val realtimeSubsEnabled by aiPreferences.realtimeSubsEnabled.collectAsState()
       val translationEnabled by aiPreferences.subtitleTranslationEnabled.collectAsState()
       val autoTranslateLanguages by aiPreferences.autoTranslateLanguages.collectAsState()
 
       val subtitlesOff = subtitles.none { isSubtitleSelected(it.id) }
 
       SubtitlesSheet(
+        vietsubRow = { app.gyrolet.mpvrx.ui.player.VietsubRow(viewModel.vietsub) },
+        showGeneration = master,
+        captionPanel = { close -> app.gyrolet.mpvrx.ui.player.OfflinePanel(viewModel, false, close) },
+        captionRunning = isRealtimeSubsActive || offlineProgress != null,
         tracks = subtitles.toImmutableList(),
         onToggleSubtitle = { id ->
           if (isTelevision) {
@@ -380,26 +380,15 @@ private fun PlayerSheetContent(
         onOpenOnlineSearch = { onShowSheet(Sheets.OnlineSubtitleSearch) },
         onDismissRequest = onDismissRequest,
         onTranslateSubtitle = { track, lang -> viewModel.translateSubtitle(track, lang) },
-        onGenerateSubtitle = { viewModel.generateSubtitles("", "") },
-        onAutoVietsub = viewModel::autoVietsub,
-        onStartRealtimeSubtitle = viewModel::startRealtimeSubtitles,
-        onStopRealtimeSubtitle = { viewModel.stopRealtimeSubtitles() },
         onCancelTranslation = { viewModel.cancelTranslation() },
         isTranslating = isTranslating,
         translationProgress = translationProgress,
         translationStatus = translationStatus,
-        realtimeSubsStatus = realtimeSubsStatus,
         translationEnabled = aiEnabled && translationEnabled,
-        isGeneratingSubtitles = isGeneratingSubtitles,
-        isRealtimeSubsActive = isRealtimeSubsActive,
-        realtimeSubsProgress = realtimeSubsProgress,
-        subtitleGenerationProgress = subtitleGenerationProgress,
-        subtitleGenerationStatus = subtitleGenerationStatus,
         translatingTrackId = translatingTrackId,
         translatingTrackName = translatingTrackName,
         autoTranslateLanguages = autoTranslateLanguages,
         aiEnabled = aiEnabled,
-        realtimeSubsEnabled = realtimeSubsEnabled,
         subtitlesOff = subtitlesOff,
         onDisableSubtitles = {
           viewModel.disableSubtitles()

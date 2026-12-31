@@ -32,6 +32,7 @@ internal data class RealtimeMediaInput(
   val headers: Map<String, String> = emptyMap(),
   val audioTrackIndex: Int? = null,
   val audioTrackOrdinal: Int = 0,
+  val expectedTracks: Int? = null,
 )
 
 internal class RealtimeAudioChunkExtractor(
@@ -50,6 +51,13 @@ internal class RealtimeAudioChunkExtractor(
       val extractor = MediaExtractor()
       var codec: MediaCodec? = null
       try {
+        if (input.audioTrackIndex == null) {
+          Tiny.window(context, Uri.parse(input.source), input.audioTrackOrdinal, input.expectedTracks,
+            startMs, (endMs - startMs).toInt())?.let { samples ->
+            writeWav(outputFile, samples)
+            return@withContext outputFile
+          }
+        }
         setDataSource(extractor, input)
         val extractorTrack = resolveTrackIndex(extractor, input)
         val inputFormat = extractor.getTrackFormat(extractorTrack)
@@ -180,6 +188,7 @@ internal class RealtimeAudioChunkExtractor(
       (0 until extractor.trackCount).filter { index ->
         extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
       }
+    check(input.expectedTracks == null || audioTracks.size == input.expectedTracks) { "Audio tracks do not match" }
     return audioTracks.getOrNull(input.audioTrackOrdinal.coerceAtLeast(0))
       ?: audioTracks.firstOrNull()
       ?: error("No decodable audio stream found")
@@ -226,7 +235,12 @@ internal class RealtimeAudioChunkExtractor(
         mixedSample += readSample(data, sampleOffset, pcmEncoding)
       }
       val pcm16 = ((mixedSample / channelCount).coerceIn(-1f, 1f) * Short.MAX_VALUE).roundToInt().toShort()
-      while (writtenTargetSample < targetSample) {
+      while (writtenTargetSample + 1 < targetSample) {
+        destination.write(0)
+        destination.write(0)
+        writtenTargetSample++
+      }
+      if (writtenTargetSample < targetSample) {
         destination.write(pcm16.toInt() and 0xFF)
         destination.write((pcm16.toInt() ushr 8) and 0xFF)
         writtenTargetSample++

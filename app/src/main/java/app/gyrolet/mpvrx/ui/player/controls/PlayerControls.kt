@@ -158,6 +158,7 @@ import app.gyrolet.mpvrx.ui.player.MediaPlaybackService
 import app.gyrolet.mpvrx.ui.player.Panels
 import app.gyrolet.mpvrx.ui.player.PlaybackPhase
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
+import app.gyrolet.mpvrx.ui.player.customMediaTitleFormat
 import app.gyrolet.mpvrx.ui.player.PlayerActivity
 import app.gyrolet.mpvrx.ui.player.PlayerControlsMotion
 import app.gyrolet.mpvrx.ui.player.PlayerUpdates
@@ -450,7 +451,6 @@ fun PlayerControls(
   val aiPreferences = koinInject<AiPreferences>()
   val showMediaExtensions by koinInject<BrowserPreferences>().showExtensionField.collectAsState()
   val aiEnabled by aiPreferences.enabled.collectAsState()
-  val realtimeSubsEnabled by aiPreferences.realtimeSubsEnabled.collectAsState()
   val liquidGlassPreference by appearancePreferences.liquidGlassEnabled.collectAsState()
   val glassInAudio by appearancePreferences.liquidGlassInAudioPlayer.collectAsState()
   val liquidGlassInVideoPlayer by appearancePreferences.liquidGlassInVideoPlayer.collectAsState()
@@ -1498,9 +1498,7 @@ fun PlayerControls(
               val isRealtimeSubsActive by viewModel.isRealtimeSubsActive.collectAsState()
               val realtimeSubsLanguage by viewModel.realtimeSubsLanguage.collectAsState()
               val realtimeSubsStatus by viewModel.realtimeSubsStatus.collectAsState()
-              val isGeneratingSubtitles by viewModel.isGeneratingSubtitles.collectAsState()
-              val subtitleGenerationProgress by viewModel.subtitleGenerationProgress.collectAsState()
-              val subtitleGenerationStatus by viewModel.subtitleGenerationStatus.collectAsState()
+              val offlineStatus by viewModel.offlineProgress.collectAsState()
 
               // Overlay visibility — Groups 2 & 5
               val showHoldSpeedOverlay by playerPreferences.showHoldSpeedOverlay.collectAsState()
@@ -2416,7 +2414,6 @@ fun PlayerControls(
                     exit = controlsMotion.left.exit,
                   ) {
                     val showAiIndicators = aiEnabled
-                    val showRealtimeSubs = aiEnabled && realtimeSubsEnabled
                     if (isPortrait) {
                       TopPlayerControlsPortrait(
                         mediaTitle = mediaTitle,
@@ -2424,9 +2421,10 @@ fun PlayerControls(
                         onOpenSheet = onOpenSheet,
                         viewModel = viewModel,
                         isTranslatingSub = showAiIndicators && isTranslatingSub,
-                        isRealtimeSubsActive = showRealtimeSubs && isRealtimeSubsActive,
+                        isRealtimeSubsActive = isRealtimeSubsActive,
                         realtimeSubsLanguage = realtimeSubsLanguage,
                         realtimeSubsStatus = realtimeSubsStatus,
+                        offlineStatus = offlineStatus,
                         translationStatus = translationStatus,
                         translatingTrackName = translatingTrackName,
                       )
@@ -2437,9 +2435,10 @@ fun PlayerControls(
                         onOpenSheet = onOpenSheet,
                         viewModel = viewModel,
                         isTranslatingSub = showAiIndicators && isTranslatingSub,
-                        isRealtimeSubsActive = showRealtimeSubs && isRealtimeSubsActive,
+                        isRealtimeSubsActive = isRealtimeSubsActive,
                         realtimeSubsLanguage = realtimeSubsLanguage,
                         realtimeSubsStatus = realtimeSubsStatus,
+                        offlineStatus = offlineStatus,
                         translationStatus = translationStatus,
                         translatingTrackName = translatingTrackName,
                       )
@@ -2740,7 +2739,7 @@ private fun rememberConfiguredVideoTitle(
   val format by PlaybackSession.propString["options/title"].collectAsStateWithLifecycle()
   val defaultFormat by PlaybackSession.propString["option-info/title/default-value"].collectAsStateWithLifecycle()
   // The built-in mpv format should not replace mpvRx's normal filename and queue titles.
-  val customFormat = format?.takeUnless { it == defaultFormat } ?: return null
+  val customFormat = customMediaTitleFormat(format, defaultFormat) ?: return null
   if ('$' !in customFormat) return customFormat
 
   val lifecycleOwner = LocalLifecycleOwner.current
