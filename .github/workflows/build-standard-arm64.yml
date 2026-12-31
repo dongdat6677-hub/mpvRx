@@ -35,6 +35,9 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      - name: Install TinyASR Android targets
+        run: rustup target add aarch64-linux-android thumbv7neon-linux-androideabi i686-linux-android x86_64-linux-android
+
       - name: Install compile SDK and Build Tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;34.0.0"'
 
