@@ -1,5 +1,6 @@
 package app.gyrolet.mpvrx.ui.preferences
 
+import androidx.compose.runtime.Stable
 import app.gyrolet.mpvrx.repository.ai.Tiny
 import app.gyrolet.mpvrx.repository.ai.packs
 import app.gyrolet.mpvrx.repository.ai.asrLanguage
@@ -12,9 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
-import app.gyrolet.mpvrx.presentation.components.AppComboBox
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
@@ -24,13 +25,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.File
-import java.net.URL
+import app.gyrolet.mpvrx.repository.ai.installSpeechModel
+import app.gyrolet.mpvrx.ui.preferences.components.AppListPreference as ListPreference
+import app.gyrolet.mpvrx.ui.preferences.components.SwitchPreference
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +45,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Stable
 internal class OfflineTinyASRViewModel(private val app: Application) : AndroidViewModel(app) {
   var language by mutableStateOf(asrLanguage(app))
     private set
@@ -48,7 +54,11 @@ internal class OfflineTinyASRViewModel(private val app: Application) : AndroidVi
     private set
   var storage by mutableStateOf(0L)
     private set
-  val downloadBytes get() = listOf(vad, model).filterNot { it.isFile }.sumOf { catalog.getJSONObject(it.name).getLong("size") }
+  val downloadBytes get() = bytesFor(language)
+  fun bytesFor(code: String) = listOf(vad, asrModel(app, code)).filterNot { it.isFile }.sumOf { catalog.getJSONObject(it.name).getLong("size") }
+  val detectorBytes
+    get() = listOf(vad, File(model.parentFile, "tinylid.bin")).filterNot { it.isFile }
+      .sumOf { catalog.getJSONObject(it.name).getLong("size") }
   private fun refresh() {
     installed = model.isFile && vad.isFile
     storage = model.parentFile?.listFiles()?.filter { catalog.has(it.name) }?.sumOf { it.length() } ?: 0L
@@ -99,93 +109,23 @@ internal class OfflineTinyASRViewModel(private val app: Application) : AndroidVi
   init { refresh() }
 
   fun cancel() {
-    status = "Cancelling…"
+    status = app.getString(R.string.speech_cancelling)
     job?.cancel()
   }
 
-  fun remove(detector: Boolean = false) = runTask("Removing…") {
+  fun remove(detector: Boolean = false) = runTask(app.getString(R.string.tiny_removing)) {
     val target = if (detector) File(model.parentFile, "tinylid.bin") else model
     check(target.delete()) { app.getString(R.string.tiny_could_not_remove_model) }
     if (model.parentFile?.listFiles()?.none { it.extension == "tzf" || it.name == "tinylid.bin" } == true) vad.delete()
     status = app.getString(R.string.tiny_model_removed)
   }
 
-  fun download(detector: Boolean = false) = runTask(app.getString(R.string.tiny_downloading_tinyasr)) {
-    model.parentFile?.mkdirs()
-    val targets = listOf(vad, if (detector) File(model.parentFile, "tinylid.bin") else model)
-    val expected = targets.filterNot { it.isFile }.sumOf { catalog.getJSONObject(it.name).getLong("size") }
-    var received = 0L
-    val hadVad = vad.isFile
-    for (target in targets) {
-      if (target.isFile) continue
-      val temp = File.createTempFile("tiny", ".part", target.parentFile)
-      try {
-        val url = "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/${target.name}"
-        fun fetch(address: String) = URL(address).openConnection().apply {
-          connectTimeout = 15000
-          readTimeout = 30000
-          setRequestProperty("Accept-Encoding", "identity")
-        }.getInputStream()
-        val entry = catalog.getJSONObject(target.name)
-        val size = entry.getLong("size")
-        // Verify the pinned Git blob (including the Git object header) before native parsing.
-        val digest = java.security.MessageDigest.getInstance("SHA-1")
-        digest.update("blob $size\u0000".toByteArray())
-        val compressed = File.createTempFile("tiny", ".gz", target.parentFile)
-        try {
-          fetch("$url.gz").buffered().use { input ->
-            compressed.outputStream().use { output ->
-              val buffer = ByteArray(65536)
-              var bytes = 0L
-              while (true) {
-                currentCoroutineContext().ensureActive()
-                val n = input.read(buffer)
-                if (n < 0) break
-                bytes += n
-                check(bytes <= size)
-                digest.update(buffer, 0, n)
-                output.write(buffer, 0, n)
-                fraction = (received + bytes).toFloat() / expected
-              }
-              check(bytes == size && digest.digest().joinToString("") { "%02x".format(it) } == entry.getString("blob")) {
-                app.getString(R.string.tiny_incomplete_or_invalid_model_download)
-              }
-            }
-          }
-          received += size
-          java.util.zip.GZIPInputStream(compressed.inputStream().buffered()).use { input ->
-            temp.outputStream().use { output ->
-              val buffer = ByteArray(65536)
-              while (true) {
-                currentCoroutineContext().ensureActive()
-                val n = input.read(buffer)
-                if (n < 0) break
-                output.write(buffer, 0, n)
-              }
-            }
-          }
-        } finally {
-          compressed.delete()
-        }
-        currentCoroutineContext().ensureActive()
-        check(temp.renameTo(target)) { app.getString(R.string.tiny_could_not_install_model) }
-      } finally {
-        temp.delete()
-      }
-    }
-    if (detector) {
-      status = app.getString(R.string.tiny_detector_ready)
-      return@runTask
-    }
-    status = app.getString(R.string.tiny_checking_language_pack)
-    try {
-      Tiny.LiveSession(app, language).use { }
-    } catch (error: IllegalStateException) {
-      model.delete()
-      if (!hadVad) vad.delete()
-      throw error
-    }
-    status = app.getString(R.string.tiny_ready_for_offline_use)
+  fun download() = runTask(app.getString(R.string.tiny_downloading_tinyasr)) {
+    installSpeechModel(app, language, false, { true }, { fraction = it }, { status = it })
+  }
+
+  fun downloadDetector() = runTask(app.getString(R.string.speech_packs_downloading)) {
+    installSpeechModel(app, language, true, { true }, { fraction = it }, { status = it })
   }
 
   fun generate(uri: Uri, song: Boolean) = runTask(app.getString(R.string.tiny_transcribing_on_device)) {
@@ -196,7 +136,53 @@ internal class OfflineTinyASRViewModel(private val app: Application) : AndroidVi
     status = app.getString(R.string.tiny_ready_to_save)
   }
 
-  fun save(uri: Uri) = runTask("Saving…") {
+  fun downloadPacks(codes: List<String>) = runTask(app.getString(R.string.speech_packs_downloading)) {
+    val unique = codes.distinctBy { packs[it] }
+    for ((index, code) in unique.withIndex()) {
+      currentCoroutineContext().ensureActive()
+      status = "${index + 1}/${unique.size} · ${speechLanguageLabel(code)}"
+      installSpeechModel(app, code, false, { true }, { fraction = (index + it) / unique.size }, {})
+    }
+    status = app.getString(R.string.speech_packs_downloaded, unique.size)
+  }
+
+  fun paragraph(remove: Boolean) = runTask("TinyPar") {
+    if (remove) {
+      check(File(model.parentFile, "tinypar.tpar").delete())
+      status = app.getString(R.string.speech_tinypar_removed)
+    } else installSpeechModel(app, language, false, { true }, { fraction = it }, { status = it }, paragraph = true)
+  }
+
+  fun batch(files: List<Uri>, folder: Uri) = runTask(app.getString(R.string.speech_batch_preparing)) {
+    val directory = requireNotNull(androidx.documentfile.provider.DocumentFile.fromTreeUri(app, folder))
+    var failed = 0
+    for ((index, source) in files.withIndex()) {
+      try {
+        currentCoroutineContext().ensureActive()
+        val name = androidx.documentfile.provider.DocumentFile.fromSingleUri(app, source)
+          ?.name?.substringBeforeLast('.') ?: "video-" + (index + 1)
+        val text = Tiny.generate(app, source, model, false, language) { seconds ->
+          status = "${index + 1}/${files.size} · $name · ${seconds}s"
+          fraction = index.toFloat() / files.size
+        }
+        currentCoroutineContext().ensureActive()
+        val target = requireNotNull(directory.createFile("application/x-subrip", "$name.srt"))
+        try {
+          requireNotNull(app.contentResolver.openOutputStream(target.uri)).bufferedWriter().use { it.write(text) }
+        } catch (error: Exception) {
+          target.delete()
+          throw error
+        }
+      } catch (cancel: CancellationException) {
+        throw cancel
+      } catch (_: Exception) {
+        failed++
+      }
+    }
+    status = app.getString(R.string.speech_batch_done, files.size - failed, failed)
+  }
+
+  fun save(uri: Uri) = runTask(app.getString(R.string.tiny_saving)) {
     requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(result) }
     result = ""
     status = app.getString(R.string.tiny_saved)
@@ -208,6 +194,17 @@ internal fun speechLanguageLabel(code: String): String =
 
 @Composable
 internal fun OfflineTinyASRCard(vm: OfflineTinyASRViewModel = viewModel()) {
+  var batchFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
+  val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+    if (tree != null && batchFiles.isNotEmpty()) vm.batch(batchFiles, tree)
+    batchFiles = emptyList()
+  }
+  val batch = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+    if (files.isNotEmpty()) {
+      batchFiles = files
+      folder.launch(null)
+    }
+  }
   val video = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
     it?.let { uri -> vm.generate(uri, false) }
   }
@@ -224,25 +221,77 @@ internal fun OfflineTinyASRCard(vm: OfflineTinyASRViewModel = viewModel()) {
   }
   PreferenceCard {
     var manage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     fun size(bytes: Long) = android.text.format.Formatter.formatFileSize(context, bytes)
     val prefs = remember(context) { context.getSharedPreferences("tinyasr", 0) }
-    var liveFirst by remember { mutableStateOf(prefs.getBoolean("liveFirst", false)) }
+    val languages = remember(java.util.Locale.getDefault()) { packs.keys.sortedBy(::speechLanguageLabel) }
+
+    @Composable
+    fun sectionTitle(title: String) {
+      Text(
+        title,
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+      )
+    }
+
+    // Stored values stay as the raw keys other code compares against; only the
+    // labels shown in the row and picker are localized.
+    @Composable
+    fun storedOption(key: String, title: String, values: List<String>, label: @Composable (String) -> String) {
+      var selected by remember(key) { mutableStateOf(prefs.getString(key, values.first()) ?: values.first()) }
+      val current = selected.takeIf { it in values } ?: values.first()
+      ListPreference(
+        value = current,
+        onValueChange = { selected = it; prefs.edit().putString(key, it).apply() },
+        values = values,
+        title = { Text(title) },
+        summary = { Text(label(current)) },
+        valueToText = { AnnotatedString(label(it)) },
+      )
+    }
+
     Text(stringResource(R.string.tiny_privacy_note), modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant)
-    val languages = remember(java.util.Locale.getDefault()) { packs.keys.sortedBy(::speechLanguageLabel) }
-    AppComboBox(
-      options = languages, selected = vm.language, onSelect = vm::select,
-      optionLabel = { speechLanguageLabel(it) }, enabled = !vm.busy,
-      label = stringResource(R.string.tiny_language), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-      optionSupportingText = { if (asrModel(context, it).isFile) stringResource(R.string.tiny_installed) else null },
+
+    sectionTitle(stringResource(R.string.speech_section_language_pack))
+    ListPreference(
+      value = vm.language,
+      onValueChange = vm::select,
+      values = languages,
+      enabled = !vm.busy,
+      title = { Text(stringResource(R.string.tiny_language)) },
+      summary = {
+        Text(
+          speechLanguageLabel(vm.language) + " · " + if (vm.installed) {
+            stringResource(R.string.speech_pack_installed)
+          } else {
+            stringResource(R.string.speech_pack_not_downloaded, size(vm.downloadBytes))
+          },
+        )
+      },
+      valueToText = {
+        AnnotatedString(
+          speechLanguageLabel(it) + if (asrModel(context, it).isFile) {
+            " · " + stringResource(R.string.speech_pack_installed)
+          } else {
+            ""
+          },
+        )
+      },
     )
-    AppComboBox(
-      options = listOf(false, true), selected = liveFirst,
-      onSelect = { liveFirst = it; prefs.edit().putBoolean("liveFirst", it).apply() },
-      optionLabel = { stringResource(if (it) R.string.tiny_live else R.string.tiny_full) },
-      label = stringResource(R.string.tiny_default), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+    var liveFirst by remember { mutableStateOf(prefs.getBoolean("liveFirst", false)) }
+    ListPreference(
+      value = liveFirst,
+      onValueChange = { liveFirst = it; prefs.edit().putBoolean("liveFirst", it).apply() },
+      values = listOf(false, true),
+      title = { Text(stringResource(R.string.tiny_default)) },
+      summary = { Text(stringResource(if (liveFirst) R.string.tiny_live else R.string.tiny_full)) },
+      valueToText = { AnnotatedString(stringResource(if (it) R.string.tiny_live else R.string.tiny_full)) },
     )
+
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       if (vm.status.isNotEmpty()) Text(vm.status)
       if (vm.busy) {
@@ -264,6 +313,8 @@ internal fun OfflineTinyASRCard(vm: OfflineTinyASRViewModel = viewModel()) {
             androidx.compose.material3.DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
               androidx.compose.material3.DropdownMenuItem(text = { Text(stringResource(R.string.tiny_generate_subtitles_srt)) },
                 onClick = { pick = false; video.launch(arrayOf("video/*", "audio/*")) })
+              androidx.compose.material3.DropdownMenuItem(text = { Text(stringResource(R.string.speech_batch_srt)) },
+                onClick = { pick = false; batch.launch(arrayOf("video/*", "audio/*")) })
               androidx.compose.material3.DropdownMenuItem(text = { Text(stringResource(R.string.tiny_generate_lyrics_lrc)) },
                 onClick = { pick = false; song.launch(arrayOf("audio/*", "video/*")) })
             }
@@ -275,11 +326,140 @@ internal fun OfflineTinyASRCard(vm: OfflineTinyASRViewModel = viewModel()) {
         }
       }
     }
+
+    PreferenceDivider()
+    sectionTitle(stringResource(R.string.speech_section_automatic))
+    var automatic by remember { mutableStateOf(prefs.getString("automatic", "Off") ?: "Off") }
+    val automaticValues = listOf("Off", "Live captions", "Full subtitles")
+    val automaticCurrent = automatic.takeIf { it in automaticValues } ?: "Off"
+    @Composable
+    fun automaticLabel(value: String) = when (value) {
+      "Live captions" -> stringResource(R.string.speech_automatic_live)
+      "Full subtitles" -> stringResource(R.string.tiny_full)
+      else -> stringResource(R.string.speech_automatic_off)
+    }
+    ListPreference(
+      value = automaticCurrent,
+      onValueChange = { automatic = it; prefs.edit().putString("automatic", it).apply() },
+      values = automaticValues,
+      title = { Text(stringResource(R.string.speech_automatic_title)) },
+      summary = { Text(automaticLabel(automaticCurrent)) },
+      valueToText = { AnnotatedString(automaticLabel(it)) },
+    )
+    if (automaticCurrent != "Off") {
+      storedOption(
+        "downloads",
+        stringResource(R.string.speech_downloads_title),
+        listOf("Ask", "Wi-Fi only", "Any network"),
+      ) { value ->
+        when (value) {
+          "Wi-Fi only" -> stringResource(R.string.speech_downloads_wifi)
+          "Any network" -> stringResource(R.string.speech_downloads_any)
+          else -> stringResource(R.string.speech_downloads_ask)
+        }
+      }
+    }
+
+    PreferenceDivider()
+    Row(
+      Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        stringResource(R.string.speech_section_recognition),
+        Modifier.weight(1f),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+      )
+      TextButton(onClick = { advanced = !advanced }) {
+        Text(stringResource(if (advanced) R.string.speech_hide else R.string.speech_show))
+      }
+    }
+    if (advanced) {
+      storedOption(
+        "quality",
+        stringResource(R.string.speech_quality_title),
+        listOf("Balanced", "Battery saver", "Wide beam"),
+      ) { value ->
+        when (value) {
+          "Battery saver" -> stringResource(R.string.speech_quality_battery)
+          "Wide beam" -> stringResource(R.string.speech_quality_wide)
+          else -> stringResource(R.string.speech_quality_balanced)
+        }
+      }
+      storedOption(
+        "lookahead",
+        stringResource(R.string.speech_lookahead_title),
+        listOf("20", "10", "30", "60", "120", "Adaptive"),
+      ) { value ->
+        if (value == "Adaptive") {
+          stringResource(R.string.speech_lookahead_adaptive)
+        } else {
+          stringResource(R.string.speech_lookahead_seconds, value)
+        }
+      }
+      var saveLive by remember { mutableStateOf(prefs.getBoolean("saveLive", true)) }
+      SwitchPreference(
+        value = saveLive,
+        onValueChange = { saveLive = it; prefs.edit().putBoolean("saveLive", it).apply() },
+        title = { Text(stringResource(R.string.speech_save_live_title)) },
+        summary = {
+          Text(stringResource(if (saveLive) R.string.speech_save_live_on else R.string.speech_save_live_off))
+        },
+      )
+      storedOption(
+        "mixed",
+        stringResource(R.string.speech_mixed_title),
+        listOf("Off", "Installed languages"),
+      ) { value ->
+        if (value == "Installed languages") {
+          stringResource(R.string.speech_mixed_installed)
+        } else {
+          stringResource(R.string.speech_automatic_off)
+        }
+      }
+    }
+
+    PreferenceDivider()
     if (!vm.busy) {
+      TranscriptHistory()
       TextButton(modifier = Modifier.fillMaxWidth(), onClick = { manage = !manage }) {
         Text(stringResource(if (manage) R.string.tiny_hide else R.string.tiny_manage, size(vm.storage)))
       }
       if (manage) {
+        val dir = asrModel(context, vm.language).parentFile
+        val groups = languages.groupBy { packs.getValue(it) }
+        val installedGroups = groups.filterKeys { File(dir, it).isFile }
+        for ((name, codes) in installedGroups) {
+          Text(codes.joinToString(", ") + " · " + size(File(dir, name).length()), Modifier.padding(horizontal = 16.dp))
+        }
+        var multiple by remember { mutableStateOf(false) }
+        TextButton(onClick = { multiple = true }) { Text(stringResource(R.string.speech_download_multiple)) }
+        if (multiple) {
+          var selection by remember { mutableStateOf(emptySet<String>()) }
+          val missing = groups.filterKeys { it !in installedGroups }.values.toList()
+          androidx.compose.material3.AlertDialog(
+            onDismissRequest = { multiple = false },
+            title = { Text(stringResource(R.string.speech_packs_title)) },
+            text = {
+              androidx.compose.foundation.lazy.LazyColumn {
+                items(missing.size) { index ->
+                  val codes = missing[index]
+                  val code = codes.first()
+                  TextButton(onClick = { selection = if (code in selection) selection - code else selection + code }) {
+                    Text((if (code in selection) "✓ " else "") + codes.joinToString(", ") + " · " + size(vm.bytesFor(code)))
+                  }
+                }
+              }
+            },
+            confirmButton = {
+              TextButton(enabled = selection.isNotEmpty(), onClick = { multiple = false; vm.downloadPacks(selection.toList()) }) {
+                Text(stringResource(R.string.speech_download_count, selection.size))
+              }
+            },
+            dismissButton = { TextButton(onClick = { multiple = false }) { Text(stringResource(R.string.tiny_cancel)) } },
+          )
+        }
         var confirm by remember { mutableStateOf<Boolean?>(null) }
         confirm?.let { detector ->
           androidx.compose.material3.AlertDialog(
@@ -294,10 +474,17 @@ internal fun OfflineTinyASRCard(vm: OfflineTinyASRViewModel = viewModel()) {
             },
           )
         }
-        if (!File(asrModel(context, vm.language).parentFile, "tinylid.bin").exists()) {
-          TextButton(onClick = { vm.download(true) }) { Text(stringResource(R.string.tiny_download_language_detector_tinylid)) }
+        val hasPara = File(dir, "tinypar.tpar").isFile
+        TextButton(onClick = { vm.paragraph(hasPara) }) {
+          Text(stringResource(if (hasPara) R.string.speech_tinypar_remove else R.string.speech_tinypar_download))
+        }
+        if (!File(dir, "tinylid.bin").isFile || !File(dir, "silero_vad.onnx").isFile) {
+          TextButton(onClick = { vm.downloadDetector() }) {
+            Text(stringResource(R.string.speech_detector_download, size(vm.detectorBytes)))
+          }
         } else {
-          TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.tiny_remove_language_detector)) }
+          Text(stringResource(R.string.speech_detector_included), Modifier.padding(horizontal = 16.dp))
+          TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.speech_detector_clear)) }
         }
         if (vm.installed) {
           TextButton(onClick = { confirm = false }) {
