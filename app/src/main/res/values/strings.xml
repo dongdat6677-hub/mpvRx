@@ -3620,9 +3620,14 @@
   <string name="speech_packs_downloading">Downloading speech packs</string>
   <string name="speech_packs_downloaded">Installed %1$d packs</string>
   <string name="speech_download_count">Download %1$d</string>
+  <string name="speech_packs_selected">%1$d packs selected</string>
   <string name="speech_detector_included">TinyLID and Silero VAD · installed</string>
   <string name="speech_detector_download">Download speech packs · TinyLID + Silero VAD · %1$s</string>
   <string name="speech_detector_clear">Remove TinyLID detector</string>
+  <string name="speech_recognition_summary">Quality, look-ahead, saving and language switching</string>
+  <string name="speech_manage_summary">Installed packs, storage and downloads</string>
+  <string name="speech_detector_title">Speech detection</string>
+  <string name="speech_tinypar_title">TinyPar paragraph breaks</string>
   <string name="speech_cancelling">Cancelling…</string>
   <string name="speech_history_title">Transcript history</string>
   <string name="speech_history_summary">Export or delete saved transcripts and progress</string>
